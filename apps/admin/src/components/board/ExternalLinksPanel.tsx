@@ -55,6 +55,36 @@ export function ExternalLinksPanel({ resolutionId, locked }: { resolutionId: str
     } catch (e) { setError(e instanceof Error ? e.message : 'Delete failed') }
   }
 
+  async function upload(f: File | null | undefined) {
+    if (!f) return
+    setBusy(true); setError('')
+    try {
+      const fd = new FormData()
+      fd.append('file', f, f.name)
+      // apiFetch sets Content-Type by default; FormData needs the
+      // browser-set boundary, so pass the body through fetch() directly.
+      const token = (typeof window !== 'undefined' && window.localStorage?.getItem('shital_access_token')) || ''
+      const r = await fetch(
+        `${process.env.NEXT_PUBLIC_API_URL || '/api/v1'}/admin/board/resolutions/${resolutionId}/sharepoint/upload`,
+        {
+          method: 'POST',
+          body: fd,
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        },
+      )
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok || data.ok === false) {
+        setError(data.error || `Upload failed (${r.status})`)
+        return
+      }
+      await load()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Upload failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="space-y-3">
       {items.length === 0 && <p className="text-xs text-gray-500">No links yet.</p>}
@@ -85,12 +115,19 @@ export function ExternalLinksPanel({ resolutionId, locked }: { resolutionId: str
         <div className="flex flex-col gap-2 rounded border border-dashed border-gray-300 p-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Add a document</span>
-            <button
-              type="button"
-              onClick={() => setPickerOpen(true)}
-              className="rounded border border-blue-600/40 bg-blue-600/10 px-2.5 py-1 text-xs font-bold text-blue-700 hover:bg-blue-600/20">
-              📁 Pick from SharePoint
-            </button>
+            <div className="flex gap-2 flex-wrap">
+              <label className="rounded border border-emerald-600/40 bg-emerald-600/10 px-2.5 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-600/20 cursor-pointer">
+                {busy ? 'Uploading…' : '⬆ Upload to SharePoint'}
+                <input type="file" hidden disabled={busy}
+                  onChange={e => { void upload(e.target.files?.[0]); e.currentTarget.value = '' }} />
+              </label>
+              <button
+                type="button"
+                onClick={() => setPickerOpen(true)}
+                className="rounded border border-blue-600/40 bg-blue-600/10 px-2.5 py-1 text-xs font-bold text-blue-700 hover:bg-blue-600/20">
+                📁 Pick from SharePoint
+              </button>
+            </div>
           </div>
           <div className="flex gap-2">
             <input placeholder="Label (e.g. Surveyor's report)" value={label} onChange={e => setLabel(e.target.value)}

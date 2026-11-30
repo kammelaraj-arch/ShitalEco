@@ -179,6 +179,82 @@ async def sharepoint_search(ctx: CurrentSpace, q: str = "", top: int = 25) -> di
     return {"items": items, "configured": True}
 
 
+# ────────────────────────────── SharePoint upload ──────────────────────────
+# Upload a file from a board resolution directly into the charity's
+# SharePoint document library, then attach its URL back on the resolution
+# as an external link. Needs the Azure App Registration to have
+# Sites.ReadWrite.All / Files.ReadWrite.All consented (one-time admin
+# action in Azure) AND SHAREPOINT_SITE_ID set on the backend so we know
+# which site to target without the operator picking each time.
+
+@router.post("/admin/board/resolutions/{rid}/sharepoint/upload")
+async def sharepoint_upload(rid: str, request: Request, ctx: CurrentSpace) -> dict[str, Any]:
+    """Multipart file upload → SharePoint → stamped as external_link.
+
+    Path convention: `Board Resolutions/RES-<short>/<filename>`. SharePoint
+    creates the folders on the fly. The returned webUrl is saved back on
+    the resolution's external_links so trustees see the SharePoint doc
+    alongside manually-pasted URLs.
+    """
+    _require_admin(ctx)
+    from shital.services.graph_sharepoint import upload_file as _sp_upload
+    from shital.core.fabrics.config import settings as _s
+
+    site_id = _s.SHAREPOINT_SITE_ID or ""
+    if not site_id.strip():
+        return {
+            "ok": False,
+            "configured": False,
+            "error": (
+                "SharePoint upload: SHAREPOINT_SITE_ID is not set on the "
+                "backend. Ask an admin to add it to the deploy secrets with "
+                "the Graph site id for your target SharePoint site, then "
+                "redeploy."
+            ),
+        }
+
+    form = await request.form()
+    up   = form.get("file")
+    if up is None or not hasattr(up, "read"):
+        raise HTTPException(status_code=400, detail="multipart field 'file' is required")
+    data = await up.read()  # type: ignore[union-attr]
+    filename = (getattr(up, "filename", "") or "upload.bin").strip()
+    content_type = getattr(up, "content_type", "") or "application/octet-stream"
+
+    # Resolve resolution reference for a tidy folder structure.
+    async with SessionLocal() as db:
+        row = (await db.execute(text(
+            "SELECT reference FROM board_resolutions WHERE id = CAST(:id AS uuid)"
+        ), {"id": rid})).mappings().first()
+    ref = (row["reference"] if row else "") or "unknown"
+    folder = f"Board Resolutions/{ref}"
+
+    try:
+        result = await _sp_upload(
+            site_id=site_id, folder_path=folder, filename=filename,
+            data=data, content_type=content_type,
+        )
+    except RuntimeError as exc:
+        msg = str(exc)
+        configured = "MS_CLIENT" not in msg and "MS_TENANT" not in msg
+        return {"ok": False, "configured": configured, "error": msg[:400]}
+
+    # Stamp the uploaded doc as an external link on the resolution so it
+    # shows up next to any manually-pasted URLs.
+    async with SessionLocal() as db:
+        await db.execute(text("""
+            INSERT INTO resolution_external_links
+                (id, resolution_id, url, title, source, created_at)
+            VALUES
+                (gen_random_uuid(), CAST(:rid AS uuid), :url, :title,
+                 'sharepoint', NOW())
+            ON CONFLICT DO NOTHING
+        """), {"rid": rid, "url": result["web_url"], "title": result["name"]})
+        await db.commit()
+
+    return {"ok": True, "configured": True, **result}
+
+
 @router.delete("/admin/board/resolutions/{rid}/external-links/{link_id}")
 async def delete_external_link(rid: str, link_id: str, ctx: CurrentSpace) -> dict[str, Any]:
     _require_admin(ctx)
