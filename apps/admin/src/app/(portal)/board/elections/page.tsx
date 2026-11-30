@@ -6,11 +6,24 @@
 import { useCallback, useEffect, useState } from 'react'
 import { apiFetch } from '@/lib/api'
 
+type ElectionStatus = 'DRAFT' | 'OPEN' | 'VOTING' | 'CLOSED' | 'DEFERRED' | 'CANCELLED' | 'VOID'
+type MajorityRule = 'SIMPLE' | 'TWO_THIRDS' | 'ABSOLUTE'
+
+interface CharityRole {
+  code: string
+  category: string
+  label: string
+  term_years: number
+  default_majority: MajorityRule
+  seats: number
+  governance: string
+}
+
 interface ElectionRow {
   id: string
   title: string
   position: string
-  status: 'DRAFT' | 'OPEN' | 'CLOSED'
+  status: ElectionStatus
   secret_ballot: boolean
   opened_at: string | null
   closed_at: string | null
@@ -18,6 +31,9 @@ interface ElectionRow {
   created_at: string
   candidate_count: number
   vote_count: number
+  role_code: string
+  seats: number
+  deferred_to: string | null
 }
 
 interface Candidate {
@@ -42,12 +58,21 @@ interface ElectionDetail {
     title: string
     position: string
     description: string
-    status: 'DRAFT' | 'OPEN' | 'CLOSED'
+    status: ElectionStatus
     secret_ballot: boolean
     opened_at: string | null
     closed_at: string | null
     winner_candidate_id: string | null
     resolution_note: string
+    role_code: string
+    term_years: number
+    quorum_required: number
+    majority_required: MajorityRule
+    seats: number
+    returning_officer: string
+    deferred_to: string | null
+    cancelled_reason: string
+    void_reason: string
   }
   candidates: Candidate[]
   votes: VoteRow[]
@@ -74,10 +99,46 @@ export default function BoardElectionsPage() {
   const [error, setError] = useState('')
   const [picked, setPicked] = useState<string | null>(null)
   const [detail, setDetail] = useState<ElectionDetail | null>(null)
+  // New-election wizard: 3 steps — Basics & Governance → Candidates → Voters.
   const [showNew, setShowNew] = useState(false)
+  const [wizStep, setWizStep] = useState<1 | 2 | 3>(1)
+  const [wizCreatedId, setWizCreatedId] = useState<string>('')
+  const [roles, setRoles] = useState<CharityRole[]>([])
   const [newForm, setNewForm] = useState({
-    title: '', position: '', description: '', secret_ballot: false,
+    title: '', position: '', description: '',
+    role_code: 'TRUSTEE' as string,
+    term_years: 3 as number,
+    quorum_required: 0 as number,
+    majority_required: 'SIMPLE' as MajorityRule,
+    seats: 1 as number,
+    returning_officer: '' as string,
+    secret_ballot: false,
   })
+
+  const selectedRole = roles.find(r => r.code === newForm.role_code)
+  const rolesByCategory = roles.reduce<Record<string, CharityRole[]>>((acc, r) => {
+    (acc[r.category] = acc[r.category] || []).push(r); return acc
+  }, {})
+
+  // Load role catalog once on first open of the wizard.
+  useEffect(() => {
+    if (!showNew || roles.length > 0) return
+    apiFetch<{ roles: CharityRole[] }>('/admin/board/elections/roles')
+      .then(r => setRoles(r.roles || []))
+      .catch(() => {})
+  }, [showNew, roles.length])
+
+  function applyRole(code: string) {
+    const r = roles.find(x => x.code === code)
+    if (!r) { setNewForm(p => ({ ...p, role_code: code })); return }
+    setNewForm(p => ({
+      ...p,
+      role_code:         code,
+      term_years:        r.term_years,
+      majority_required: r.default_majority,
+      seats:             r.seats,
+    }))
+  }
   // People picker state. Candidates are selected from existing trustees /
   // staff / employees / volunteers rather than typed as free text so
   // two elections for the same person don't end up with slightly
@@ -236,17 +297,87 @@ export default function BoardElectionsPage() {
 
   useEffect(() => { void reload() }, [reload])
 
+  function resetWizard() {
+    setWizStep(1)
+    setWizCreatedId('')
+    setNewForm({
+      title: '', position: '', description: '',
+      role_code: 'TRUSTEE', term_years: 3, quorum_required: 0,
+      majority_required: 'SIMPLE', seats: 1, returning_officer: '',
+      secret_ballot: false,
+    })
+  }
+
   async function createNew() {
     if (!newForm.title.trim()) { setError('Title is required'); return }
     try {
       const r = await apiFetch<{ id: string }>('/admin/board/elections', {
         method: 'POST', body: JSON.stringify(newForm),
       })
-      setShowNew(false)
-      setNewForm({ title: '', position: '', description: '', secret_ballot: false })
       await reload()
-      if (r?.id) await openDetail(r.id)
+      if (r?.id) {
+        setWizCreatedId(r.id)
+        setPicked(r.id)
+        // Load the detail into the UI so the Candidate/Voter sections
+        // the wizard inlines in Steps 2–3 can hit the right election.
+        await openDetail(r.id)
+        setWizStep(2)
+      }
     } catch (e) { setError(e instanceof Error ? e.message : 'Create failed') }
+  }
+
+  async function deferElection() {
+    if (!picked) return
+    const date = window.prompt('Postpone to date (YYYY-MM-DD):', '')
+    if (!date) return
+    const note = window.prompt('Why is it being deferred? (shown on the election record)', '') || ''
+    try {
+      await apiFetch(`/admin/board/elections/${picked}/defer`, {
+        method: 'POST', body: JSON.stringify({ deferred_to: date, note }),
+      })
+      await openDetail(picked); await reload()
+    } catch (e) { setError(e instanceof Error ? e.message : 'Defer failed') }
+  }
+
+  async function cancelElection() {
+    if (!picked) return
+    const reason = window.prompt('Cancel this election permanently. Reason for the audit trail:', '')
+    if (reason === null) return
+    try {
+      await apiFetch(`/admin/board/elections/${picked}/cancel`, {
+        method: 'POST', body: JSON.stringify({ reason }),
+      })
+      await openDetail(picked); await reload()
+    } catch (e) { setError(e instanceof Error ? e.message : 'Cancel failed') }
+  }
+
+  async function reopenDeferred() {
+    if (!picked) return
+    if (!confirm('Move this deferred election back to DRAFT so candidates / voters can be updated and voting re-opened?')) return
+    try {
+      await apiFetch(`/admin/board/elections/${picked}/reopen-from-deferred`, { method: 'POST' })
+      await openDetail(picked); await reload()
+    } catch (e) { setError(e instanceof Error ? e.message : 'Reopen failed') }
+  }
+
+  function exportCsv() {
+    if (!picked) return
+    const token = typeof window !== 'undefined' ? localStorage.getItem('shital_access_token') || '' : ''
+    // Fetch with Bearer header, then trigger download — can't put the
+    // token in the href.
+    fetch(`/api/v1/admin/board/elections/${picked}/export.csv`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then(r => r.blob())
+      .then(b => {
+        const url = URL.createObjectURL(b)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `election-${picked}.csv`
+        document.body.appendChild(a); a.click(); a.remove()
+        URL.revokeObjectURL(url)
+      })
+      .catch(e => setError(e instanceof Error ? e.message : 'Export failed'))
   }
 
   const runPickerSearch = useCallback(async () => {
@@ -342,9 +473,27 @@ export default function BoardElectionsPage() {
   }
 
   const statusPill = (s: string) =>
-    s === 'DRAFT'  ? 'bg-slate-500/20 text-slate-300 border-slate-500/30' :
-    s === 'OPEN'   ? 'bg-amber-500/20 text-amber-300 border-amber-500/30' :
-                     'bg-green-500/20 text-green-300 border-green-500/30'
+    s === 'DRAFT'     ? 'bg-slate-500/20 text-slate-300 border-slate-500/30' :
+    s === 'OPEN' || s === 'VOTING' ? 'bg-amber-500/20 text-amber-300 border-amber-500/30' :
+    s === 'CLOSED'    ? 'bg-green-500/20 text-green-300 border-green-500/30' :
+    s === 'DEFERRED'  ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' :
+    s === 'CANCELLED' ? 'bg-zinc-500/20 text-zinc-300 border-zinc-500/30' :
+    s === 'VOID'      ? 'bg-red-500/20 text-red-300 border-red-500/30' :
+                        'bg-slate-500/20 text-slate-300 border-slate-500/30'
+
+  const statusLabel = (s: string) =>
+    s === 'DRAFT'     ? 'DRAFT (setup)' :
+    s === 'OPEN' || s === 'VOTING' ? 'VOTING OPEN' :
+    s === 'CLOSED'    ? 'CLOSED (result declared)' :
+    s === 'DEFERRED'  ? 'DEFERRED' :
+    s === 'CANCELLED' ? 'CANCELLED' :
+    s === 'VOID'      ? 'VOID (quorum/majority not met)' :
+                        s
+
+  const majorityLabel = (m: string) =>
+    m === 'TWO_THIRDS' ? 'Two-thirds majority' :
+    m === 'ABSOLUTE'   ? 'Absolute majority' :
+                         'Simple majority'
 
   return (
     <div className="min-h-screen p-6 space-y-4">
@@ -377,7 +526,7 @@ export default function BoardElectionsPage() {
                   {e.position && <p className="text-white/50 text-xs">{e.position}</p>}
                 </div>
                 <span className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full border ${statusPill(e.status)}`}>
-                  {e.status}
+                  {statusLabel(e.status)}
                 </span>
               </div>
               <div className="flex gap-3 mt-2 text-[11px] text-white/50">
@@ -403,14 +552,67 @@ export default function BoardElectionsPage() {
                   <h2 className="text-2xl font-black text-white">{detail.election.title}</h2>
                   {detail.election.description && <p className="text-white/60 text-sm mt-1">{detail.election.description}</p>}
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${statusPill(detail.election.status)}`}>{detail.election.status}</span>
-                  {detail.election.status === 'DRAFT' && (
-                    <button onClick={() => del(detail.election.id)}
-                      className="text-xs text-red-400/70 hover:text-red-400 underline">Delete</button>
-                  )}
+                <div className="flex flex-col items-end gap-1">
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${statusPill(detail.election.status)}`}>{statusLabel(detail.election.status)}</span>
+                  <div className="flex flex-wrap gap-2 justify-end">
+                    {detail.election.status === 'DRAFT' && (
+                      <button onClick={() => del(detail.election.id)}
+                        className="text-xs text-red-400/70 hover:text-red-400 underline">Delete</button>
+                    )}
+                    {(detail.election.status === 'DRAFT' || detail.election.status === 'OPEN' || detail.election.status === 'VOTING') && (
+                      <>
+                        <button onClick={deferElection}
+                          className="text-xs text-indigo-300/80 hover:text-indigo-300 underline">Defer</button>
+                        <button onClick={cancelElection}
+                          className="text-xs text-zinc-400/80 hover:text-zinc-300 underline">Cancel</button>
+                      </>
+                    )}
+                    {detail.election.status === 'DEFERRED' && (
+                      <button onClick={reopenDeferred}
+                        className="text-xs text-saffron-300 hover:text-saffron-200 underline">Reopen → DRAFT</button>
+                    )}
+                    {(detail.election.status === 'CLOSED' || detail.election.status === 'VOID' || detail.election.status === 'CANCELLED') && (
+                      <button onClick={exportCsv}
+                        className="text-xs text-green-300 hover:text-green-200 underline">⬇ Export CSV</button>
+                    )}
+                  </div>
                 </div>
               </div>
+
+              {/* Governance info ribbon */}
+              <section className="rounded-2xl border border-indigo-500/30 bg-indigo-500/5 p-3">
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
+                  <span className="text-indigo-300 font-bold">📘 Governance</span>
+                  <span className="text-white/70">Role: <b className="text-white">{detail.election.role_code}</b></span>
+                  {detail.election.term_years > 0 && (
+                    <span className="text-white/70">Term: <b className="text-white">{detail.election.term_years}y</b></span>
+                  )}
+                  <span className="text-white/70">Seats: <b className="text-white">{detail.election.seats}</b></span>
+                  <span className="text-white/70">Majority: <b className="text-white">{majorityLabel(detail.election.majority_required)}</b></span>
+                  {detail.election.quorum_required > 0 && (
+                    <span className="text-white/70">Quorum: <b className="text-white">{detail.election.quorum_required}</b> voters</span>
+                  )}
+                  {detail.election.returning_officer && (
+                    <span className="text-white/70">Returning officer: <b className="text-white">{detail.election.returning_officer}</b></span>
+                  )}
+                  {detail.election.secret_ballot && <span className="text-indigo-300 font-bold">🔒 secret ballot</span>}
+                </div>
+                {detail.election.status === 'DEFERRED' && detail.election.deferred_to && (
+                  <p className="text-indigo-200 text-xs mt-2">
+                    ⏸ Deferred to <b>{detail.election.deferred_to}</b>
+                  </p>
+                )}
+                {detail.election.status === 'VOID' && detail.election.void_reason && (
+                  <p className="text-red-200 text-xs mt-2">
+                    ⚠️ Voided: {detail.election.void_reason}
+                  </p>
+                )}
+                {detail.election.status === 'CANCELLED' && detail.election.cancelled_reason && (
+                  <p className="text-zinc-300 text-xs mt-2">
+                    ✖ Cancelled: {detail.election.cancelled_reason}
+                  </p>
+                )}
+              </section>
 
               {/* Empty-roster banner — surfaces the "add voters" workflow
                   for elections that were opened before anyone was added */}
@@ -819,35 +1021,236 @@ export default function BoardElectionsPage() {
         </div>
       )}
 
-      {/* New election modal */}
+      {/* New election wizard — 3 steps: Basics & Governance → Candidates → Voters */}
       {showNew && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
-          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-white/10 p-5 space-y-3">
-            <h2 className="text-white font-bold text-lg">New election</h2>
-            <input placeholder="Title (e.g. &quot;Chairman 2026&quot;)"
-              value={newForm.title}
-              onChange={e => setNewForm(p => ({ ...p, title: e.target.value }))}
-              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
-            <input placeholder="Position (e.g. &quot;Chair&quot;, &quot;Vice Chair&quot;, &quot;Treasurer&quot;)"
-              value={newForm.position}
-              onChange={e => setNewForm(p => ({ ...p, position: e.target.value }))}
-              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
-            <textarea placeholder="Description / context (optional)"
-              value={newForm.description} rows={3}
-              onChange={e => setNewForm(p => ({ ...p, description: e.target.value }))}
-              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white resize-none" />
-            <label className="flex items-center gap-2 text-sm text-white/70">
-              <input type="checkbox" checked={newForm.secret_ballot}
-                onChange={e => setNewForm(p => ({ ...p, secret_ballot: e.target.checked }))} />
-              Secret ballot (hide who voted for whom)
-            </label>
-            <div className="flex justify-end gap-2 pt-2">
-              <button onClick={() => setShowNew(false)} className="text-sm text-white/60 px-3 py-1.5 rounded-lg hover:text-white">Cancel</button>
-              <button onClick={createNew}
-                className="text-sm px-4 py-1.5 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30">
-                Create
-              </button>
+        <div className="fixed inset-0 bg-black/60 flex items-start justify-center p-4 z-50 overflow-y-auto">
+          <div className="w-full max-w-2xl rounded-2xl bg-slate-900 border border-white/10 p-5 space-y-3 my-6">
+            {/* Stepper */}
+            <div className="flex items-center gap-2 text-xs">
+              {[
+                { n: 1, label: 'Basics & Governance' },
+                { n: 2, label: 'Candidates' },
+                { n: 3, label: 'Voters' },
+              ].map((s, i, arr) => (
+                <div key={s.n} className="flex items-center gap-2">
+                  <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-[11px] ${
+                    wizStep === s.n ? 'bg-saffron-500 text-slate-900' :
+                    wizStep > s.n   ? 'bg-green-500/80 text-slate-900' :
+                                      'bg-white/10 text-white/50'
+                  }`}>{wizStep > s.n ? '✓' : s.n}</span>
+                  <span className={wizStep === s.n ? 'text-white font-bold' : 'text-white/50'}>{s.label}</span>
+                  {i < arr.length - 1 && <span className="text-white/20">→</span>}
+                </div>
+              ))}
             </div>
+
+            {/* Step 1 — Basics & Governance */}
+            {wizStep === 1 && (
+              <div className="space-y-3">
+                <h2 className="text-white font-bold text-lg">New election</h2>
+
+                {/* Role */}
+                <div>
+                  <label className="text-white/70 text-xs font-bold uppercase tracking-wider">Role / motion</label>
+                  <select value={newForm.role_code} onChange={e => applyRole(e.target.value)}
+                    className="w-full mt-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white">
+                    {roles.length === 0 ? (
+                      <option value="TRUSTEE">Trustee (ordinary)</option>
+                    ) : (
+                      Object.keys(rolesByCategory).map(cat => (
+                        <optgroup key={cat} label={cat}>
+                          {rolesByCategory[cat].map(r => (
+                            <option key={r.code} value={r.code}>{r.label}</option>
+                          ))}
+                        </optgroup>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                {/* Governance info panel */}
+                {selectedRole && (
+                  <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3 space-y-1">
+                    <p className="text-indigo-200 text-[11px] font-bold uppercase tracking-wider">
+                      📘 Governance notes (CC3 / CC11 / Model Articles)
+                    </p>
+                    <p className="text-indigo-100/80 text-xs leading-relaxed">{selectedRole.governance}</p>
+                    <p className="text-indigo-200/70 text-[11px] pt-1">
+                      Defaults applied: {selectedRole.term_years > 0 ? `${selectedRole.term_years}-year term · ` : 'no fixed term · '}
+                      {majorityLabel(selectedRole.default_majority)} · {selectedRole.seats} seat{selectedRole.seats === 1 ? '' : 's'}
+                    </p>
+                  </div>
+                )}
+
+                {/* Title / sub-position */}
+                <div>
+                  <label className="text-white/70 text-xs font-bold uppercase tracking-wider">Title</label>
+                  <input placeholder='e.g. "Chair 2026" or "Treasurer re-election"'
+                    value={newForm.title}
+                    onChange={e => setNewForm(p => ({ ...p, title: e.target.value }))}
+                    className="w-full mt-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+                </div>
+                <div>
+                  <label className="text-white/70 text-xs font-bold uppercase tracking-wider">Position (free text — e.g. committee name)</label>
+                  <input placeholder='e.g. "Finance Committee"'
+                    value={newForm.position}
+                    onChange={e => setNewForm(p => ({ ...p, position: e.target.value }))}
+                    className="w-full mt-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+                </div>
+
+                {/* Governance parameters grid */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-white/70 text-[11px] font-bold uppercase tracking-wider">Term (years)</label>
+                    <input type="number" min={0}
+                      value={newForm.term_years}
+                      onChange={e => setNewForm(p => ({ ...p, term_years: parseInt(e.target.value, 10) || 0 }))}
+                      className="w-full mt-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+                  </div>
+                  <div>
+                    <label className="text-white/70 text-[11px] font-bold uppercase tracking-wider">Seats to elect</label>
+                    <input type="number" min={1}
+                      value={newForm.seats}
+                      onChange={e => setNewForm(p => ({ ...p, seats: Math.max(1, parseInt(e.target.value, 10) || 1) }))}
+                      className="w-full mt-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+                  </div>
+                  <div>
+                    <label className="text-white/70 text-[11px] font-bold uppercase tracking-wider">Majority required</label>
+                    <select value={newForm.majority_required}
+                      onChange={e => setNewForm(p => ({ ...p, majority_required: e.target.value as MajorityRule }))}
+                      className="w-full mt-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white">
+                      <option value="SIMPLE">Simple (50% + 1)</option>
+                      <option value="TWO_THIRDS">Two-thirds (66.67%)</option>
+                      <option value="ABSOLUTE">Absolute (50%+1 of all voters)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-white/70 text-[11px] font-bold uppercase tracking-wider">
+                      Quorum (min voters)
+                    </label>
+                    <input type="number" min={0}
+                      value={newForm.quorum_required}
+                      onChange={e => setNewForm(p => ({ ...p, quorum_required: Math.max(0, parseInt(e.target.value, 10) || 0) }))}
+                      className="w-full mt-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-white/70 text-[11px] font-bold uppercase tracking-wider">
+                    Returning officer (certifies result — cannot be a candidate)
+                  </label>
+                  <input placeholder="Name of independent officer"
+                    value={newForm.returning_officer}
+                    onChange={e => setNewForm(p => ({ ...p, returning_officer: e.target.value }))}
+                    className="w-full mt-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+                </div>
+
+                <textarea placeholder="Description / context (optional)"
+                  value={newForm.description} rows={2}
+                  onChange={e => setNewForm(p => ({ ...p, description: e.target.value }))}
+                  className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white resize-none" />
+
+                <label className="flex items-center gap-2 text-sm text-white/70">
+                  <input type="checkbox" checked={newForm.secret_ballot}
+                    onChange={e => setNewForm(p => ({ ...p, secret_ballot: e.target.checked }))} />
+                  Secret ballot (hide who voted for whom in UI; still logged for audit)
+                </label>
+
+                <div className="flex justify-between items-center gap-2 pt-2 border-t border-white/10">
+                  <button onClick={() => { setShowNew(false); resetWizard() }}
+                    className="text-sm text-white/60 px-3 py-1.5 rounded-lg hover:text-white">Cancel</button>
+                  <button onClick={createNew}
+                    disabled={!newForm.title.trim()}
+                    className="text-sm px-4 py-1.5 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30 disabled:opacity-40">
+                    Create & continue to candidates →
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Step 2 — Candidates */}
+            {wizStep === 2 && detail && wizCreatedId && (
+              <div className="space-y-3">
+                <h2 className="text-white font-bold text-lg">Add candidates</h2>
+                <p className="text-white/50 text-xs">
+                  Add the people standing for <b>{detail.election.title}</b>. You need at least 2 to open voting. Secret ballot stays on in the UI; the audit log keeps the full record.
+                </p>
+                {detail.candidates.length === 0 ? (
+                  <p className="text-white/40 text-sm italic rounded-xl border border-dashed border-white/10 p-3">
+                    No candidates yet. Add from the register or type a name.
+                  </p>
+                ) : (
+                  <ul className="space-y-1 max-h-56 overflow-y-auto pr-1">
+                    {detail.candidates.map(c => (
+                      <li key={c.id} className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/3 px-3 py-1.5 text-sm">
+                        <span className="text-white truncate">{c.nominee_name}</span>
+                        <button onClick={() => removeCandidate(c.id)}
+                          className="text-[11px] text-red-400/70 hover:text-red-400 underline shrink-0">Remove</button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <button onClick={() => { setShowPicker(true); setPickerQuery(''); setPickerResults([]) }}
+                  className="text-xs px-3 py-1.5 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30">
+                  🔍 Add candidate from register
+                </button>
+                <div className="flex justify-between items-center gap-2 pt-2 border-t border-white/10">
+                  <button onClick={() => setWizStep(1)}
+                    className="text-sm text-white/60 px-3 py-1.5 rounded-lg hover:text-white">← Back</button>
+                  <button onClick={() => setWizStep(3)}
+                    className="text-sm px-4 py-1.5 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30">
+                    Next: voter roster →
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Step 3 — Voters */}
+            {wizStep === 3 && detail && wizCreatedId && (
+              <div className="space-y-3">
+                <h2 className="text-white font-bold text-lg">Build the voter roster</h2>
+                <p className="text-white/50 text-xs">
+                  Decide who gets to vote. Each voter receives a unique ballot link + 6-digit PIN by email. PIN is confirmed twice (view → cast).
+                </p>
+                {voters.length === 0 ? (
+                  <p className="text-white/40 text-sm italic rounded-xl border border-dashed border-white/10 p-3">
+                    No voters yet. Import trustees in one click, or add from register.
+                  </p>
+                ) : (
+                  <ul className="space-y-1 max-h-56 overflow-y-auto pr-1">
+                    {voters.map(v => (
+                      <li key={v.id} className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/3 px-3 py-1.5 text-sm">
+                        <span className="text-white truncate">{v.full_name} <span className="text-white/40">· {v.email}</span></span>
+                        <button onClick={() => removeVoter(v.id)}
+                          className="text-[11px] text-red-400/70 hover:text-red-400 underline shrink-0">Remove</button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <button onClick={importAllTrustees}
+                    className="text-xs px-3 py-1.5 rounded-lg bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 font-bold hover:bg-indigo-500/30">
+                    ⬇ Import active trustees
+                  </button>
+                  <button onClick={() => { setShowVoterPicker(true); setVoterQuery(''); setVoterResults([]) }}
+                    className="text-xs px-3 py-1.5 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30">
+                    🔍 Add from register
+                  </button>
+                  <button onClick={() => setShowAddFree(true)}
+                    className="text-xs px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-white/70 hover:bg-white/10">
+                    + By name & email
+                  </button>
+                </div>
+                <div className="flex justify-between items-center gap-2 pt-2 border-t border-white/10">
+                  <button onClick={() => setWizStep(2)}
+                    className="text-sm text-white/60 px-3 py-1.5 rounded-lg hover:text-white">← Back</button>
+                  <button onClick={() => { setShowNew(false); resetWizard() }}
+                    className="text-sm px-4 py-1.5 rounded-lg bg-green-500/20 border border-green-400/40 text-green-300 font-bold hover:bg-green-500/30">
+                    ✓ Done — open the election when ready
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
