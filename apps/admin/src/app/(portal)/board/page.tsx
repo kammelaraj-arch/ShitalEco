@@ -146,15 +146,177 @@ export default function BoardOverviewPage() {
         </div>
       </div>
 
-      <div className="glass rounded-2xl p-5 border border-saffron-400/20">
-        <p className="text-saffron-400 text-xs font-bold uppercase tracking-widest mb-2">Coming in PRs 2-6</p>
-        <ul className="space-y-1.5 text-sm text-white/70">
-          <li>📜 PR 2 — Resolutions builder, agenda packs, voting engine (quorum + casting vote)</li>
-          <li>✍️ PR 3 — Written (circular) resolutions with e-signature workflow</li>
-          <li>🛡️ PR 4 — Per-role permissions (Chair / Secretary / Treasurer / Trustee)</li>
-          <li>⚖️ PR 5 — Conflicts register + retrospective decisions + audit-pack PDF export</li>
-          <li>🔔 PR 6 — Notifications, reminders, action tracking, MS 365 calendar sync</li>
-        </ul>
+      <BoardManagementHub />
+    </div>
+  )
+}
+
+// ────────────────────────────────────────────────────────────────────
+// Board Management hub — 6 collapsible groups mapping onto Charity
+// Commission CC3: People, Meetings, Decisions, Governance, Risk &
+// Compliance, Reporting. Each item links to the already-built page;
+// we deliberately keep the existing URLs so bookmarks don't break.
+// Items marked `comingSoon: true` get a dim "soon" badge and a
+// disabled link.
+// ────────────────────────────────────────────────────────────────────
+
+interface NavItem {
+  label:    string
+  href:     string
+  icon:     string
+  comingSoon?: boolean
+}
+
+interface NavGroup {
+  key:         string
+  label:       string
+  icon:        string
+  description: string
+  color:       string
+  items:       NavItem[]
+}
+
+const BOARD_GROUPS: NavGroup[] = [
+  {
+    key: 'people', label: 'People', icon: '👥',
+    description: 'Trustees, members, elections, succession',
+    color: 'from-blue-600 to-indigo-500',
+    items: [
+      { label: 'Trustees',             icon: '👥', href: '/board/trustees' },
+      { label: 'Members (CIO/CLG)',    icon: '🧾', href: '/members' },
+      { label: 'Succession Planning',  icon: '🌱', href: '/succession' },
+      { label: 'Elections',            icon: '🗳️', href: '/board/elections' },
+      { label: 'Interests + Related',  icon: '⚠️', href: '/board/trustees' },
+      { label: 'Induction + DBS',      icon: '📋', href: '/board/trustees' },
+    ],
+  },
+  {
+    key: 'meetings', label: 'Meetings', icon: '📅',
+    description: 'Schedule, minutes, attendance, skills',
+    color: 'from-green-600 to-emerald-500',
+    items: [
+      { label: 'All Meetings',         icon: '📅', href: '/board/meetings' },
+      { label: 'Attendance',           icon: '📝', href: '/attendance' },
+      { label: 'Skills Matrix',        icon: '🎯', href: '/skills-matrix' },
+    ],
+  },
+  {
+    key: 'decisions', label: 'Decisions', icon: '📜',
+    description: 'Resolutions and formal delegations',
+    color: 'from-saffron-500 to-amber-600',
+    items: [
+      { label: 'Resolutions',          icon: '📜', href: '/board/resolutions' },
+      { label: 'Delegations',          icon: '🤝', href: '/delegations' },
+    ],
+  },
+  {
+    key: 'governance', label: 'Governance', icon: '⚖️',
+    description: 'Rules, structure, conflicts',
+    color: 'from-violet-600 to-purple-500',
+    items: [
+      { label: 'Rules (quorum, notice)', icon: '📐', href: '/board/rules' },
+      { label: 'Structure (roles)',    icon: '🏛️', href: '/board/structure' },
+      { label: 'Policies',             icon: '📄', href: '/policies' },
+    ],
+  },
+  {
+    key: 'risk', label: 'Risk & Compliance', icon: '🛡️',
+    description: 'Risk register, SIR, compliance calendar, reserves',
+    color: 'from-red-600 to-rose-500',
+    items: [
+      { label: 'Risk Register',        icon: '⚠️', href: '/risk-register' },
+      { label: 'SIR Register',         icon: '🚨', href: '/sir' },
+      { label: 'Compliance Calendar',  icon: '🗓️', href: '/compliance-calendar' },
+      { label: 'Reserves',             icon: '🏦', href: '/reserves' },
+    ],
+  },
+  {
+    key: 'reporting', label: 'Reporting', icon: '📊',
+    description: 'Annual report, audit log',
+    color: 'from-teal-600 to-cyan-500',
+    items: [
+      { label: 'Annual Report',        icon: '📄', href: '/annual-report' },
+      { label: 'Audit Log',            icon: '🗂️', href: '/audit' },
+      { label: 'Compliance Report',    icon: '📊', href: '/compliance' },
+    ],
+  },
+]
+
+function BoardManagementHub() {
+  const [open, setOpen] = useState<Record<string, boolean>>(() => {
+    // Default: People + Meetings open, rest collapsed. 90% of day-to-day
+    // trustee work lives in those two sections.
+    if (typeof window === 'undefined') return { people: true, meetings: true }
+    try {
+      const raw = localStorage.getItem('shital_board_groups_open')
+      if (raw) return JSON.parse(raw) as Record<string, boolean>
+    } catch { /* ignore */ }
+    return { people: true, meetings: true }
+  })
+
+  useEffect(() => {
+    try { localStorage.setItem('shital_board_groups_open', JSON.stringify(open)) }
+    catch { /* ignore */ }
+  }, [open])
+
+  return (
+    <div className="glass rounded-2xl p-5">
+      <div className="flex items-center justify-between mb-4">
+        <h2 className="font-black text-white text-lg">📋 Board Management</h2>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setOpen(Object.fromEntries(BOARD_GROUPS.map(g => [g.key, true])))}
+            className="text-xs text-white/60 hover:text-white underline">Expand all</button>
+          <span className="text-white/30 text-xs">·</span>
+          <button
+            type="button"
+            onClick={() => setOpen({})}
+            className="text-xs text-white/60 hover:text-white underline">Collapse all</button>
+        </div>
+      </div>
+      <div className="space-y-2">
+        {BOARD_GROUPS.map(g => {
+          const isOpen = !!open[g.key]
+          return (
+            <div key={g.key} className="rounded-2xl border border-white/10 bg-white/3 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpen(p => ({ ...p, [g.key]: !p[g.key] }))}
+                className="w-full flex items-center justify-between gap-3 p-3 hover:bg-white/5 transition-colors text-left">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className={`w-9 h-9 rounded-xl bg-gradient-to-br ${g.color} flex items-center justify-center text-base shrink-0`}>
+                    {g.icon}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-black text-white text-sm">{g.label}</p>
+                    <p className="text-white/40 text-xs truncate">{g.description}</p>
+                  </div>
+                </div>
+                <span className={`text-white/40 text-sm transition-transform ${isOpen ? 'rotate-90' : ''}`}>›</span>
+              </button>
+              {isOpen && (
+                <div className="px-3 pb-3 pt-1 grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {g.items.map(it => it.comingSoon ? (
+                    <div key={it.label}
+                      className="flex items-center gap-2 rounded-lg border border-white/5 bg-white/3 px-3 py-2 opacity-40">
+                      <span className="text-sm">{it.icon}</span>
+                      <span className="text-white text-xs font-semibold flex-1 truncate">{it.label}</span>
+                      <span className="text-[9px] uppercase text-white/50 font-bold tracking-wide">soon</span>
+                    </div>
+                  ) : (
+                    <Link key={it.label} href={it.href}
+                      className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/3 px-3 py-2 hover:bg-white/5 hover:border-saffron-400/40 transition-colors">
+                      <span className="text-sm">{it.icon}</span>
+                      <span className="text-white text-xs font-semibold flex-1 truncate">{it.label}</span>
+                      <span className="text-saffron-400/80 text-xs">›</span>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+          )
+        })}
       </div>
     </div>
   )
