@@ -3190,7 +3190,13 @@ async def _patch_schema() -> None:
         "ALTER TABLE elections ADD COLUMN IF NOT EXISTS returning_officer VARCHAR(200) NOT NULL DEFAULT ''",
         "ALTER TABLE elections ADD COLUMN IF NOT EXISTS deferred_to       DATE",
         "ALTER TABLE elections ADD COLUMN IF NOT EXISTS cancelled_reason  VARCHAR(500) NOT NULL DEFAULT ''",
-        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS void_reason       VARCHAR(500) NOT NULL DEFAULT ''",
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS void_reason         VARCHAR(500) NOT NULL DEFAULT ''",
+        # Notice period in Clear Days as required by SHITAL Articles
+        # (14 for ordinary AGM / special res; 28 for trustee removal by
+        # members per Art 32.2).
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS notice_days_required INTEGER      NOT NULL DEFAULT 14",
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS notice_sent_at       TIMESTAMPTZ",
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS clause_reference     VARCHAR(80)  NOT NULL DEFAULT ''",
 
         """CREATE TABLE IF NOT EXISTS election_candidates (
             id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -6236,6 +6242,7 @@ _mount("shital.api.routers.board_resolution_extras", "router")
 _mount("shital.api.routers.board_collab",            "router")
 _mount("shital.api.routers.board_elections",         "router")
 _mount("shital.api.routers.board_elections",         "public_router")
+_mount("shital.api.routers.governing_documents",     "router")
 _mount("shital.api.routers.board_announcement",      "router")
 _mount("shital.api.routers.risk_register",           "router")
 _mount("shital.api.routers.trustee_interests",       "router")

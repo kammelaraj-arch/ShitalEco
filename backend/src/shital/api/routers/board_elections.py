@@ -101,10 +101,11 @@ CHARITY_ROLES: list[dict[str, Any]] = [
     {"code": "CHAIR", "category": "Board officers", "label": "Chair / Chairperson",
      "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
      "governance": (
-         "Elected from among the trustees. Chairs trustee meetings, provides "
-         "leadership to the board, has the casting vote in a tie (per Articles). "
-         "Typical term: 3 years, max 2 consecutive terms per CC3 good practice. "
-         "Must be an existing trustee at time of election."
+         "Elected by the Board from among existing Trustees (SHITAL Articles, "
+         "Art 35.1). Chairs trustee meetings; at Board meetings the Chair has "
+         "a casting vote in a tie (Art 33.2) — but NOT at general meetings of "
+         "members (Art 19.1). Term: 3 years aligned with the trustee term "
+         "(Art 27.1). Board quorum: 1/3 of Trustees, minimum 3 (Art 36.1)."
      )},
     {"code": "VICE_CHAIR", "category": "Board officers", "label": "Vice Chair / Deputy Chair",
      "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
@@ -150,10 +151,17 @@ CHARITY_ROLES: list[dict[str, Any]] = [
     {"code": "TRUSTEE", "category": "Trustees", "label": "Trustee (ordinary)",
      "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
      "governance": (
-         "Collectively responsible for the charity under CC3. Must act in the charity's "
-         "best interests, manage resources responsibly, act with reasonable care and "
-         "skill. Disqualifying criteria apply (CC3 Chapter 5). Trustees must be reported "
-         "to the Charity Commission within 28 days of appointment."
+         "SHITAL Articles Art 26–32. Initial term 3 years (Art 27.1). At each "
+         "AGM 1/3 of Trustees retire (nearest to 1/3 if not divisible) — "
+         "longest-in-office first, ties by lot (Art 27.2–3). Retiring Trustee "
+         "eligible for re-appointment by Board (Art 27.4); after the 6th AGM "
+         "post re-appointment, must retire, then up to 3 further years max "
+         "(Art 27.5). Board must never fall below 3 (Art 28.1). Related-party "
+         "ban: nominees cannot be related by birth or marriage to a serving "
+         "Trustee — includes uncles, aunts and first cousins (Art 26.3). "
+         "Trustees must confirm and adhere to the teachings of Shirdi Sai Baba "
+         "(Art 26.2). All Trustees must be reported to the Charity Commission "
+         "within 28 days of appointment (CC3)."
      )},
     {"code": "COOPTED_TRUSTEE", "category": "Trustees", "label": "Co-opted Trustee",
      "term_years": 1, "default_majority": "SIMPLE", "seats": 1,
@@ -437,31 +445,49 @@ CHARITY_ROLES: list[dict[str, Any]] = [
      "label": "AGM Ordinary Resolution",
      "term_years": 0, "default_majority": "SIMPLE", "seats": 1,
      "governance": (
-         "Members' vote on an ordinary motion at an AGM. 14-day minimum notice "
-         "per Model Articles. Requires a simple majority."
+         "Members' vote on an ordinary motion at an AGM. SHITAL Articles: "
+         "minimum 14 clear days notice (Art 10.1); quorum is 1/3 of members, "
+         "minimum 3 (Art 11.1); simple majority carries; Chair has NO casting "
+         "vote at general meetings (Art 19.1). Proxies allowed, deposited "
+         "48 hours before the meeting (Art 16.2). Each member has one vote "
+         "including the Chair if also a member (Art 19.1). Trustees who are "
+         "not members may attend and speak but not vote (Art 19.3)."
      )},
     {"code": "EGM_RESOLUTION", "category": "Motions / resolutions",
      "label": "EGM / Special Resolution",
      "term_years": 0, "default_majority": "TWO_THIRDS", "seats": 1,
      "governance": (
-         "Special resolution at an EGM or AGM: constitution changes, winding up, "
-         "mergers. 21-day minimum notice. Requires a two-thirds majority."
+         "Special resolution at an EGM or AGM: constitution changes, winding "
+         "up, mergers. SHITAL Articles: 14 clear days notice (Art 10.1), 75% "
+         "majority of those voting (Art 20.1.2 / 53.1). May be passed on "
+         "shorter notice if 90% of members entitled to vote agree. If passed "
+         "as a written resolution, must be signed by 75% of all members "
+         "entitled to receive notice (Art 20.1.2)."
      )},
     {"code": "VOTE_OF_NO_CONFIDENCE", "category": "Motions / resolutions",
-     "label": "Vote of No Confidence",
+     "label": "Vote of No Confidence / Trustee removal",
      "term_years": 0, "default_majority": "TWO_THIRDS", "seats": 1,
      "governance": (
-         "Formal vote to remove a trustee or officer. Typically requires a two-thirds "
-         "majority per good governance practice. The subject of the vote abstains. "
-         "Legal advice recommended before triggering."
+         "SHITAL Articles: at Board — 75% of other Trustees present at a "
+         "Board meeting, with at least half the serving Trustees present and "
+         "the Trustee given prior written notice (Art 31.1.6, 31.1.8). At a "
+         "members' GM — ordinary resolution with 28 clear days notice to the "
+         "Charity before the meeting; 10% of members can request it. The "
+         "Trustee has the right to be heard or submit a written statement "
+         "(Art 32.1–32.2). The subject abstains. Cannot be passed as a "
+         "written resolution (Art 20.1)."
      )},
     {"code": "CONSTITUTION_AMEND", "category": "Motions / resolutions",
-     "label": "Constitution / Articles Amendment",
+     "label": "Articles Amendment",
      "term_years": 0, "default_majority": "TWO_THIRDS", "seats": 1,
      "governance": (
-         "Amendment to the governing document. Special resolution required (two-thirds "
-         "majority). Charity Commission approval needed for some clauses (objects, "
-         "dissolution, trustee benefits)."
+         "Alteration of SHITAL's Articles (Art 53.1). Only by special "
+         "resolution: 14 clear days notice, 75% of those voting in favour. "
+         "Shorter notice allowed if 90% of members entitled to vote agree. "
+         "Charity Commission's prior written approval required for changes "
+         "to objects (Obj Art 3), dissolution clause (Mem Art 10), or any "
+         "clause that gives Trustees/members a benefit (Art 53.2). Must be "
+         "notified to Charity Commission and Companies House (Art 53.3)."
      )},
     {"code": "MERGER", "category": "Motions / resolutions", "label": "Merger Approval",
      "term_years": 0, "default_majority": "TWO_THIRDS", "seats": 1,
