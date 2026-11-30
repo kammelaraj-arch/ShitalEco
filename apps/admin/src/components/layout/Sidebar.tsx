@@ -83,6 +83,7 @@ const NAV_SECTIONS: NavSection[] = [
       { href: '/board/trustees',    icon: '👤', label: 'Trustees' },
       { href: '/board/meetings',    icon: '📅', label: 'Meetings' },
       { href: '/board/resolutions', icon: '📜', label: 'Resolutions & Voting' },
+      { href: '/board/elections',   icon: '🗳️', label: 'Elections (Chair, officers)' },
       { href: '/board/rules',       icon: '📐', label: 'Governing Rules' },
       { href: '/risk-register',     icon: '🛡️', label: 'Risk Register' },
       { href: '/policies',          icon: '📑', label: 'Policies' },
