@@ -197,8 +197,8 @@ async def sharepoint_upload(rid: str, request: Request, ctx: CurrentSpace) -> di
     alongside manually-pasted URLs.
     """
     _require_admin(ctx)
-    from shital.services.graph_sharepoint import upload_file as _sp_upload
     from shital.core.fabrics.config import settings as _s
+    from shital.services.graph_sharepoint import upload_file as _sp_upload
 
     site_id = _s.SHAREPOINT_SITE_ID or ""
     if not site_id.strip():
