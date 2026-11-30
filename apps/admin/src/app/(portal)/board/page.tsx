@@ -83,6 +83,7 @@ export default function BoardOverviewPage() {
           { label: 'Effective Quorum', value: rules?.effective_quorum ?? '—', icon: '🎯', href: '/board/rules', color: 'from-saffron-400 to-amber-500' },
           { label: 'Upcoming Meetings', value: meetings.length, icon: '📅', href: '/board/meetings', color: 'from-green-600 to-emerald-500' },
           { label: 'Notice Period', value: rules ? `${rules.notice_period_days} days` : '—', icon: '⏰', href: '/board/rules', color: 'from-violet-600 to-purple-500' },
+          { label: 'Elections', value: '🗳️ Open', icon: '🗳️', href: '/board/elections', color: 'from-rose-600 to-pink-500' },
         ].map((s, i) => (
           <Link key={s.label} href={s.href}>
             <motion.div initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}
