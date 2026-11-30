@@ -20,9 +20,12 @@ investigated if needed).
 """
 from __future__ import annotations
 
+import hashlib
+import secrets as _secrets
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -30,6 +33,20 @@ from shital.api.deps import CurrentSpace
 from shital.core.fabrics.database import SessionLocal
 
 router = APIRouter(prefix="/admin/board/elections", tags=["board-elections"])
+
+# Separate router mounted at the API root for public (no-auth) ballot
+# endpoints — driven by magic-link token + PIN, not admin session.
+public_router = APIRouter(tags=["board-elections-public"])
+
+
+def _hash(s: str) -> str:
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def _hash_pin(pin: str, token: str) -> str:
+    # salt the PIN with the token so a leaked pin_hash column still
+    # can't be rainbow-table'd back to the 6-digit PIN
+    return hashlib.sha256((pin + ":" + token).encode("utf-8")).hexdigest()
 
 
 def _require_admin(ctx: CurrentSpace) -> None:
@@ -521,5 +538,519 @@ async def resolve_tie(eid: str, body: _ResolveTieIn, ctx: CurrentSpace) -> dict[
                    updated_at          = NOW()
              WHERE id = CAST(:id AS uuid)
         """), {"id": eid, "wid": body.winner_candidate_id, "note": body.note.strip()})
+        await db.commit()
+    return {"ok": True}
+
+
+# ────────────────────────────── Voters (magic-link) ──────────────────
+#
+# The admin builds a voter roster BEFORE opening the election. Each
+# voter gets a unique URL + 6-digit PIN mailed to them. Governance
+# requirements enforced here:
+#
+#   • Identified voter: name + email + optional source_ref (which
+#     register the person came from — trustees, members, staff).
+#   • PIN confirmed twice: once to view the ballot, again to cast it.
+#   • 5-strike lockout per token (resets on correct PIN).
+#   • Immutable vote: once cast, the public endpoint refuses to
+#     overwrite — unlike the admin-cast flow which upserts.
+#   • Full audit trail in board_audit_log: invite_sent, ballot_opened,
+#     vote_cast.
+
+class _VoterIn(BaseModel):
+    full_name:  str
+    email:      str
+    voter_kind: str = "TRUSTEE"
+    source_ref: str = ""
+
+
+class _VotersBulkIn(BaseModel):
+    voters: list[_VoterIn]
+
+
+class _PublicAuthIn(BaseModel):
+    pin: str
+
+
+class _PublicCastIn(BaseModel):
+    pin:          str
+    candidate_id: str
+
+
+def _generate_pin() -> str:
+    # 6-digit cryptographically random PIN. Leading zeros preserved.
+    return f"{_secrets.randbelow(1_000_000):06d}"
+
+
+def _generate_token() -> str:
+    # 32 bytes → 43-char URL-safe string — opaque bearer secret.
+    return _secrets.token_urlsafe(32)
+
+
+async def _audit(db: Any, *, action: str, voter_id: str,
+                 election_id: str, request: Request | None = None,
+                 extra: dict[str, Any] | None = None) -> None:
+    ip = ""
+    ua = ""
+    if request is not None and request.client is not None:
+        ip = request.client.host or ""
+        ua = (request.headers.get("user-agent") or "")[:500]
+    md = {"voter_id": voter_id}
+    if extra:
+        md.update(extra)
+    import json as _json
+    await db.execute(text("""
+        INSERT INTO board_audit_log (actor_name, action, entity_type,
+                                     entity_id, metadata, ip_address, user_agent)
+        VALUES ('voter', :a, 'election', CAST(:eid AS uuid),
+                CAST(:md AS jsonb), :ip, :ua)
+    """), {"a": action, "eid": election_id, "md": _json.dumps(md),
+           "ip": ip, "ua": ua})
+
+
+@router.get("/{eid}/voters")
+async def list_voters(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
+    _require_admin(ctx)
+    async with SessionLocal() as db:
+        rows = (await db.execute(text("""
+            SELECT id::text, voter_kind, source_ref, full_name, email,
+                   invite_sent_at, opened_at, voted_at,
+                   failed_attempts, locked_until, created_at
+              FROM election_voters
+             WHERE election_id = CAST(:eid AS uuid)
+             ORDER BY created_at ASC
+        """), {"eid": eid})).mappings().all()
+    items = []
+    for r in rows:
+        d = dict(r)
+        for k in ("invite_sent_at", "opened_at", "voted_at",
+                  "locked_until", "created_at"):
+            if d.get(k) and hasattr(d[k], "isoformat"):
+                d[k] = d[k].isoformat()
+        items.append(d)
+    return {"items": items}
+
+
+@router.post("/{eid}/voters")
+async def add_voter(eid: str, body: _VoterIn, ctx: CurrentSpace) -> dict[str, Any]:
+    _require_admin(ctx)
+    return await _add_voters(eid, [body])
+
+
+@router.post("/{eid}/voters/bulk")
+async def add_voters_bulk(eid: str, body: _VotersBulkIn, ctx: CurrentSpace) -> dict[str, Any]:
+    _require_admin(ctx)
+    return await _add_voters(eid, body.voters)
+
+
+@router.post("/{eid}/voters/import-trustees")
+async def import_trustees(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
+    """Add every active trustee as a voter in one click. Idempotent —
+    existing voters (matched on election_id + lower(email)) are
+    skipped silently."""
+    _require_admin(ctx)
+    async with SessionLocal() as db:
+        trustees = (await db.execute(text("""
+            SELECT id::text, full_name, email
+              FROM trustees
+             WHERE is_active = true AND COALESCE(email, '') <> ''
+             ORDER BY full_name ASC
+        """))).mappings().all()
+    picks = [
+        _VoterIn(
+            full_name=t["full_name"] or "Unknown",
+            email=t["email"],
+            voter_kind="TRUSTEE",
+            source_ref=f"trustees:{t['id']}",
+        )
+        for t in trustees
+    ]
+    return await _add_voters(eid, picks)
+
+
+async def _add_voters(eid: str, voters: list[_VoterIn]) -> dict[str, Any]:
+    added = 0
+    skipped = 0
+    async with SessionLocal() as db:
+        er = (await db.execute(text(
+            "SELECT status FROM elections WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL"
+        ), {"id": eid})).mappings().first()
+        if not er:
+            raise HTTPException(404, "election not found")
+        if er["status"] == "CLOSED":
+            raise HTTPException(409, "election is CLOSED — can't add voters")
+        for v in voters:
+            email = (v.email or "").strip().lower()
+            name  = (v.full_name or "").strip()
+            if not email or not name:
+                skipped += 1
+                continue
+            # dedup on (election, lower(email))
+            existing = (await db.execute(text("""
+                SELECT id FROM election_voters
+                 WHERE election_id = CAST(:eid AS uuid)
+                   AND LOWER(email) = :em
+            """), {"eid": eid, "em": email})).mappings().first()
+            if existing:
+                skipped += 1
+                continue
+            # Create placeholders — real token/PIN are generated on
+            # send-invites (so admins can adjust the roster without
+            # burning tokens). We store sha256 of an unguessable
+            # placeholder so the unique index stays valid.
+            placeholder_token = _generate_token()
+            placeholder_pin   = _generate_pin()
+            await db.execute(text("""
+                INSERT INTO election_voters
+                    (election_id, voter_kind, source_ref, full_name,
+                     email, token_hash, pin_hash)
+                VALUES (CAST(:eid AS uuid), :k, :s, :n, :em, :th, :ph)
+            """), {
+                "eid": eid, "k": v.voter_kind.upper()[:20],
+                "s":   v.source_ref[:80],
+                "n":   name[:200], "em": email[:255],
+                "th":  _hash(placeholder_token),
+                "ph":  _hash_pin(placeholder_pin, placeholder_token),
+            })
+            added += 1
+        await db.commit()
+    return {"ok": True, "added": added, "skipped": skipped}
+
+
+@router.delete("/{eid}/voters/{vid}", status_code=204)
+async def remove_voter(eid: str, vid: str, ctx: CurrentSpace) -> None:
+    _require_admin(ctx)
+    async with SessionLocal() as db:
+        v = (await db.execute(text("""
+            SELECT voted_at FROM election_voters
+             WHERE id = CAST(:vid AS uuid) AND election_id = CAST(:eid AS uuid)
+        """), {"vid": vid, "eid": eid})).mappings().first()
+        if not v:
+            raise HTTPException(404, "voter not found")
+        if v["voted_at"] is not None:
+            raise HTTPException(409, "can't remove a voter who has already cast a vote")
+        await db.execute(text(
+            "DELETE FROM election_voters WHERE id = CAST(:vid AS uuid)"
+        ), {"vid": vid})
+        await db.commit()
+
+
+@router.post("/{eid}/send-invites")
+async def send_invites(eid: str, ctx: CurrentSpace,
+                       resend_all: bool = False) -> dict[str, Any]:
+    """Generate a fresh token + PIN per voter and email them the
+    ballot link. By default only voters with invite_sent_at IS NULL
+    get an email; pass resend_all=true to blast everyone again (new
+    tokens, previous links invalidated)."""
+    _require_admin(ctx)
+    from shital.core.fabrics.config import settings as _settings
+    from shital.services.mail import dispatch_email
+
+    async with SessionLocal() as db:
+        er = (await db.execute(text("""
+            SELECT id::text, title, position, status, deleted_at
+              FROM elections
+             WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL
+        """), {"id": eid})).mappings().first()
+        if not er:
+            raise HTTPException(404, "election not found")
+        if er["status"] == "CLOSED":
+            raise HTTPException(409, "election is CLOSED — can't send invites")
+
+        where_sql = (
+            "WHERE election_id = CAST(:eid AS uuid)" if resend_all
+            else "WHERE election_id = CAST(:eid AS uuid) AND invite_sent_at IS NULL"
+        )
+        voters = (await db.execute(text(
+            f"SELECT id::text, full_name, email FROM election_voters {where_sql}"
+        ), {"eid": eid})).mappings().all()
+
+        base_url = (getattr(_settings, "admin_base_url", "") or
+                    getattr(_settings, "app_base_url", "") or
+                    "https://admin.shital.org.uk").rstrip("/")
+
+        sent = 0
+        errors: list[dict[str, str]] = []
+        for v in voters:
+            token = _generate_token()
+            pin   = _generate_pin()
+            await db.execute(text("""
+                UPDATE election_voters SET
+                    token_hash      = :th,
+                    pin_hash        = :ph,
+                    invite_sent_at  = NOW(),
+                    opened_at       = NULL,
+                    failed_attempts = 0,
+                    locked_until    = NULL
+                 WHERE id = CAST(:vid AS uuid)
+            """), {"vid": v["id"], "th": _hash(token),
+                   "ph": _hash_pin(pin, token)})
+
+            link = f"{base_url}/vote/{token}"
+            title = er["title"]
+            pos   = er["position"] or ""
+            subject = f"Ballot: {title}" + (f" ({pos})" if pos else "")
+            html = f"""\
+<p>Dear {v['full_name']},</p>
+<p>You have been invited to vote in the election <b>{title}</b>{(' for ' + pos) if pos else ''}.</p>
+<p>Open the ballot: <a href="{link}">{link}</a></p>
+<p>Your PIN is: <b style="font-size:1.4em">{pin}</b></p>
+<p>You will be asked for the PIN <b>twice</b> — once to view the ballot
+and again to confirm your vote. Keep this email; do not forward it.</p>
+<p>— Shital Board Clerk</p>"""
+            text_body = (
+                f"Dear {v['full_name']},\n\n"
+                f"You have been invited to vote in: {title}"
+                f"{(' for ' + pos) if pos else ''}.\n\n"
+                f"Ballot link: {link}\n"
+                f"Your PIN: {pin}\n\n"
+                "You will be asked for the PIN twice — once to view the\n"
+                "ballot and again to confirm your vote.\n"
+            )
+            try:
+                res = await dispatch_email(
+                    to_email=v["email"], subject=subject,
+                    html_body=html, text_body=text_body,
+                )
+                if res.get("ok"):
+                    sent += 1
+                    await _audit(db, action="invite_sent", voter_id=v["id"],
+                                 election_id=eid)
+                else:
+                    errors.append({"email": v["email"],
+                                   "error": str(res.get("error") or "send failed")[:200]})
+            except Exception as exc:  # noqa: BLE001
+                errors.append({"email": v["email"], "error": str(exc)[:200]})
+        await db.commit()
+    return {"ok": True, "sent": sent, "errors": errors}
+
+
+@router.post("/{eid}/voters/{vid}/resend")
+async def resend_one(eid: str, vid: str, ctx: CurrentSpace) -> dict[str, Any]:
+    _require_admin(ctx)
+    from shital.core.fabrics.config import settings as _settings
+    from shital.services.mail import dispatch_email
+
+    async with SessionLocal() as db:
+        er = (await db.execute(text("""
+            SELECT title, position, status
+              FROM elections
+             WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL
+        """), {"id": eid})).mappings().first()
+        if not er:
+            raise HTTPException(404, "election not found")
+        if er["status"] == "CLOSED":
+            raise HTTPException(409, "election is CLOSED")
+        v = (await db.execute(text("""
+            SELECT id::text, full_name, email
+              FROM election_voters
+             WHERE id = CAST(:vid AS uuid) AND election_id = CAST(:eid AS uuid)
+        """), {"vid": vid, "eid": eid})).mappings().first()
+        if not v:
+            raise HTTPException(404, "voter not found")
+
+        token = _generate_token()
+        pin   = _generate_pin()
+        await db.execute(text("""
+            UPDATE election_voters SET
+                token_hash      = :th,
+                pin_hash        = :ph,
+                invite_sent_at  = NOW(),
+                opened_at       = NULL,
+                failed_attempts = 0,
+                locked_until    = NULL
+             WHERE id = CAST(:vid AS uuid)
+        """), {"vid": v["id"], "th": _hash(token),
+               "ph": _hash_pin(pin, token)})
+
+        base_url = (getattr(_settings, "admin_base_url", "") or
+                    getattr(_settings, "app_base_url", "") or
+                    "https://admin.shital.org.uk").rstrip("/")
+        link = f"{base_url}/vote/{token}"
+        title = er["title"]
+        pos   = er["position"] or ""
+        subject = f"Ballot (re-sent): {title}" + (f" ({pos})" if pos else "")
+        html = f"""\
+<p>Dear {v['full_name']},</p>
+<p>A new ballot link has been issued for the election <b>{title}</b>{(' for ' + pos) if pos else ''}. Any previous link is now invalid.</p>
+<p>Open the ballot: <a href="{link}">{link}</a></p>
+<p>Your PIN is: <b style="font-size:1.4em">{pin}</b></p>
+<p>— Shital Board Clerk</p>"""
+        text_body = (
+            f"Dear {v['full_name']},\n\n"
+            f"A new ballot link has been issued for: {title}"
+            f"{(' for ' + pos) if pos else ''}.\n\n"
+            f"Ballot link: {link}\nYour PIN: {pin}\n"
+        )
+        res = await dispatch_email(
+            to_email=v["email"], subject=subject,
+            html_body=html, text_body=text_body,
+        )
+        if not res.get("ok"):
+            await db.commit()
+            raise HTTPException(502, f"email send failed: {res.get('error', '')}")
+        await _audit(db, action="invite_resent", voter_id=v["id"],
+                     election_id=eid)
+        await db.commit()
+    return {"ok": True}
+
+
+# ────────────────────────────── Public ballot endpoints ──────────────
+#
+# No auth. The URL-safe token is the capability; the PIN confirms
+# possession of the email. Lockout defends against PIN-guessing on a
+# known token (which still requires the token, so blast attack would
+# need the email already).
+
+LOCKOUT_MINUTES = 15
+MAX_ATTEMPTS    = 5
+
+
+async def _voter_by_token(db: Any, token: str) -> dict[str, Any]:
+    h = _hash(token)
+    row = (await db.execute(text("""
+        SELECT v.id::text,
+               v.election_id::text AS election_id,
+               v.full_name, v.email, v.pin_hash, v.voted_at,
+               v.failed_attempts, v.locked_until, v.opened_at,
+               e.title, e.position, e.description, e.status, e.secret_ballot
+          FROM election_voters v
+          JOIN elections e ON e.id = v.election_id
+         WHERE v.token_hash = :h AND e.deleted_at IS NULL
+    """), {"h": h})).mappings().first()
+    if not row:
+        raise HTTPException(401, "invalid or expired link")
+    return dict(row)
+
+
+def _check_lockout(voter: dict[str, Any]) -> None:
+    locked = voter.get("locked_until")
+    if locked and locked > datetime.now(UTC):
+        remaining = int((locked - datetime.now(UTC)).total_seconds() / 60) + 1
+        raise HTTPException(429, f"too many wrong PIN attempts — try again in {remaining} min")
+
+
+@public_router.post("/public/elections/{token}/authenticate")
+async def public_authenticate(
+    token: str, body: _PublicAuthIn, request: Request,
+) -> dict[str, Any]:
+    pin = (body.pin or "").strip()
+    if not pin.isdigit() or len(pin) != 6:
+        raise HTTPException(400, "PIN must be 6 digits")
+    async with SessionLocal() as db:
+        voter = await _voter_by_token(db, token)
+        _check_lockout(voter)
+        if voter["status"] != "OPEN":
+            raise HTTPException(409, f"voting is {voter['status'].lower()}")
+        if voter["pin_hash"] != _hash_pin(pin, token):
+            new_attempts = int(voter["failed_attempts"]) + 1
+            lock_until = None
+            if new_attempts >= MAX_ATTEMPTS:
+                lock_until = datetime.now(UTC) + timedelta(minutes=LOCKOUT_MINUTES)
+            await db.execute(text("""
+                UPDATE election_voters
+                   SET failed_attempts = :a, locked_until = :lu
+                 WHERE id = CAST(:vid AS uuid)
+            """), {"a": new_attempts, "lu": lock_until, "vid": voter["id"]})
+            await _audit(db, action="pin_fail", voter_id=voter["id"],
+                         election_id=voter["election_id"], request=request,
+                         extra={"attempts": new_attempts})
+            await db.commit()
+            raise HTTPException(401, "incorrect PIN")
+        # correct PIN — reset counter, stamp first-open if not set
+        await db.execute(text("""
+            UPDATE election_voters
+               SET failed_attempts = 0,
+                   locked_until    = NULL,
+                   opened_at       = COALESCE(opened_at, NOW())
+             WHERE id = CAST(:vid AS uuid)
+        """), {"vid": voter["id"]})
+        if not voter["opened_at"]:
+            await _audit(db, action="ballot_opened", voter_id=voter["id"],
+                         election_id=voter["election_id"], request=request)
+
+        # Load candidates
+        cands = (await db.execute(text("""
+            SELECT id::text, nominee_name, nominee_bio
+              FROM election_candidates
+             WHERE election_id = CAST(:eid AS uuid)
+               AND withdrew_at IS NULL
+             ORDER BY added_at ASC
+        """), {"eid": voter["election_id"]})).mappings().all()
+        await db.commit()
+
+    return {
+        "ok": True,
+        "already_voted": voter["voted_at"] is not None,
+        "election": {
+            "title":         voter["title"],
+            "position":      voter["position"] or "",
+            "description":   voter["description"] or "",
+            "secret_ballot": voter["secret_ballot"],
+        },
+        "voter": {
+            "full_name": voter["full_name"],
+            "email":     voter["email"],
+        },
+        "candidates": [dict(c) for c in cands],
+    }
+
+
+@public_router.post("/public/elections/{token}/cast")
+async def public_cast(
+    token: str, body: _PublicCastIn, request: Request,
+) -> dict[str, Any]:
+    pin = (body.pin or "").strip()
+    cid = (body.candidate_id or "").strip()
+    if not pin.isdigit() or len(pin) != 6:
+        raise HTTPException(400, "PIN must be 6 digits")
+    if not cid:
+        raise HTTPException(400, "candidate_id required")
+    async with SessionLocal() as db:
+        voter = await _voter_by_token(db, token)
+        _check_lockout(voter)
+        if voter["status"] != "OPEN":
+            raise HTTPException(409, f"voting is {voter['status'].lower()}")
+        if voter["voted_at"]:
+            raise HTTPException(409, "you have already voted — ballots cannot be changed")
+        if voter["pin_hash"] != _hash_pin(pin, token):
+            new_attempts = int(voter["failed_attempts"]) + 1
+            lock_until = None
+            if new_attempts >= MAX_ATTEMPTS:
+                lock_until = datetime.now(UTC) + timedelta(minutes=LOCKOUT_MINUTES)
+            await db.execute(text("""
+                UPDATE election_voters
+                   SET failed_attempts = :a, locked_until = :lu
+                 WHERE id = CAST(:vid AS uuid)
+            """), {"a": new_attempts, "lu": lock_until, "vid": voter["id"]})
+            await _audit(db, action="pin_fail_confirm", voter_id=voter["id"],
+                         election_id=voter["election_id"], request=request,
+                         extra={"attempts": new_attempts})
+            await db.commit()
+            raise HTTPException(401, "incorrect PIN")
+        # Validate candidate belongs to this election
+        ok = (await db.execute(text("""
+            SELECT id FROM election_candidates
+             WHERE id = CAST(:cid AS uuid)
+               AND election_id = CAST(:eid AS uuid)
+               AND withdrew_at IS NULL
+        """), {"cid": cid, "eid": voter["election_id"]})).mappings().first()
+        if not ok:
+            raise HTTPException(400, "invalid candidate for this election")
+        # Record vote (immutable for the public flow)
+        await db.execute(text("""
+            INSERT INTO election_votes
+                (election_id, candidate_id, election_voter_id)
+            VALUES (CAST(:eid AS uuid), CAST(:cid AS uuid), CAST(:vid AS uuid))
+        """), {"eid": voter["election_id"], "cid": cid, "vid": voter["id"]})
+        await db.execute(text("""
+            UPDATE election_voters
+               SET voted_at = NOW(),
+                   failed_attempts = 0,
+                   locked_until = NULL
+             WHERE id = CAST(:vid AS uuid)
+        """), {"vid": voter["id"]})
+        await _audit(db, action="vote_cast", voter_id=voter["id"],
+                     election_id=voter["election_id"], request=request)
         await db.commit()
     return {"ok": True}

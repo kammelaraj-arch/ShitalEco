@@ -3201,6 +3201,41 @@ async def _patch_schema() -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_election_votes_voter ON election_votes(election_id, voter_user_id)",
         "CREATE INDEX IF NOT EXISTS idx_election_votes_candidate ON election_votes(candidate_id)",
 
+        # Magic-link ballot: trustees / members / staff cast their vote
+        # from an email link, without logging into admin. Governance
+        # requirements: identified voter (name+email+optional source
+        # register link), rotating bearer token, PIN confirmed TWICE
+        # (once to see ballot, once to register), lock-out after 5
+        # failed PIN attempts, full audit trail of invite / open / cast.
+        """CREATE TABLE IF NOT EXISTS election_voters (
+            id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            election_id     UUID NOT NULL REFERENCES elections(id) ON DELETE CASCADE,
+            voter_kind      VARCHAR(20) NOT NULL DEFAULT 'TRUSTEE',
+            source_ref      VARCHAR(80) NOT NULL DEFAULT '',
+            full_name       VARCHAR(200) NOT NULL,
+            email           VARCHAR(255) NOT NULL,
+            token_hash      VARCHAR(64) NOT NULL,
+            pin_hash        VARCHAR(64) NOT NULL,
+            invite_sent_at  TIMESTAMPTZ,
+            opened_at       TIMESTAMPTZ,
+            voted_at        TIMESTAMPTZ,
+            failed_attempts INTEGER NOT NULL DEFAULT 0,
+            locked_until    TIMESTAMPTZ,
+            created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_election_voters_token ON election_voters(token_hash)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_election_voters_email ON election_voters(election_id, LOWER(email))",
+        "CREATE INDEX IF NOT EXISTS idx_election_voters_election ON election_voters(election_id)",
+
+        # election_votes needs to support BOTH flows:
+        #   - admin cast via logged-in session → voter_user_id
+        #   - public ballot via magic link    → election_voter_id
+        # Drop NOT NULL on voter_user_id and add the alternate FK with
+        # its own uniqueness index.
+        "ALTER TABLE election_votes ALTER COLUMN voter_user_id DROP NOT NULL",
+        "ALTER TABLE election_votes ADD COLUMN IF NOT EXISTS election_voter_id UUID REFERENCES election_voters(id) ON DELETE CASCADE",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_election_votes_ballot_voter ON election_votes(election_id, election_voter_id) WHERE election_voter_id IS NOT NULL",
+
         """CREATE TABLE IF NOT EXISTS board_audit_log (
             id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             actor_user_id   UUID,
@@ -6187,6 +6222,7 @@ _mount("shital.api.routers.finance_accounts",      "router")
 _mount("shital.api.routers.board_resolution_extras", "router")
 _mount("shital.api.routers.board_collab",            "router")
 _mount("shital.api.routers.board_elections",         "router")
+_mount("shital.api.routers.board_elections",         "public_router")
 _mount("shital.api.routers.board_announcement",      "router")
 _mount("shital.api.routers.risk_register",           "router")
 _mount("shital.api.routers.trustee_interests",       "router")
