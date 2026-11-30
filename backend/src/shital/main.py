@@ -3154,6 +3154,53 @@ async def _patch_schema() -> None:
         )""",
         "CREATE INDEX IF NOT EXISTS idx_resolution_votes_res ON resolution_votes(resolution_id)",
         "CREATE INDEX IF NOT EXISTS idx_resolution_votes_tru ON resolution_votes(trustee_id)",
+
+        # ── Elections: multi-candidate officer voting (Chairman, Vice ──────
+        # Resolutions handle single yes/no decisions ("approve budget",
+        # "appoint John"). Elections handle "which of these N candidates
+        # gets the seat". Each trustee casts one vote for exactly one
+        # candidate; auto-tally picks the winner; ties shown as such
+        # so the board can resolve them per their rules of procedure.
+        """CREATE TABLE IF NOT EXISTS elections (
+            id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            title           VARCHAR(200) NOT NULL,
+            position        VARCHAR(100) NOT NULL DEFAULT '',
+            description     TEXT NOT NULL DEFAULT '',
+            status          VARCHAR(20)  NOT NULL DEFAULT 'DRAFT',
+            secret_ballot   BOOLEAN      NOT NULL DEFAULT FALSE,
+            opened_at       TIMESTAMPTZ,
+            closed_at       TIMESTAMPTZ,
+            winner_candidate_id UUID,
+            resolution_note TEXT NOT NULL DEFAULT '',
+            created_by      UUID,
+            created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+            updated_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+            deleted_at      TIMESTAMPTZ
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_elections_status ON elections(status) WHERE deleted_at IS NULL",
+
+        """CREATE TABLE IF NOT EXISTS election_candidates (
+            id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            election_id     UUID NOT NULL REFERENCES elections(id) ON DELETE CASCADE,
+            nominee_name    VARCHAR(200) NOT NULL,
+            nominee_bio     TEXT         NOT NULL DEFAULT '',
+            trustee_id      UUID,
+            added_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+            withdrew_at     TIMESTAMPTZ
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_election_candidates_election ON election_candidates(election_id)",
+
+        """CREATE TABLE IF NOT EXISTS election_votes (
+            id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            election_id     UUID NOT NULL REFERENCES elections(id) ON DELETE CASCADE,
+            candidate_id    UUID NOT NULL REFERENCES election_candidates(id) ON DELETE CASCADE,
+            voter_user_id   UUID NOT NULL,
+            cast_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""",
+        # One vote per voter per election — prevents double-voting.
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_election_votes_voter ON election_votes(election_id, voter_user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_election_votes_candidate ON election_votes(candidate_id)",
+
         """CREATE TABLE IF NOT EXISTS board_audit_log (
             id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             actor_user_id   UUID,
@@ -6139,6 +6186,7 @@ _mount("shital.api.routers.email_ingest",          "router")
 _mount("shital.api.routers.finance_accounts",      "router")
 _mount("shital.api.routers.board_resolution_extras", "router")
 _mount("shital.api.routers.board_collab",            "router")
+_mount("shital.api.routers.board_elections",         "router")
 _mount("shital.api.routers.board_announcement",      "router")
 _mount("shital.api.routers.risk_register",           "router")
 _mount("shital.api.routers.trustee_interests",       "router")
