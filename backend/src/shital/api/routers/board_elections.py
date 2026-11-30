@@ -57,17 +57,445 @@ def _require_admin(ctx: CurrentSpace) -> None:
 # ────────────────────────────── Schemas ──────────────────────────────
 
 class _CreateIn(BaseModel):
-    title:         str
-    position:      str = ""
-    description:   str = ""
-    secret_ballot: bool = False
+    title:             str
+    position:          str = ""
+    description:       str = ""
+    secret_ballot:     bool = False
+    role_code:         str = "TRUSTEE"
+    term_years:        int = 3
+    quorum_required:   int = 0
+    majority_required: str = "SIMPLE"  # SIMPLE | TWO_THIRDS | ABSOLUTE
+    seats:             int = 1
+    returning_officer: str = ""
 
 
 class _UpdateIn(BaseModel):
-    title:         str | None = None
-    position:      str | None = None
-    description:   str | None = None
-    secret_ballot: bool | None = None
+    title:             str | None = None
+    position:          str | None = None
+    description:       str | None = None
+    secret_ballot:     bool | None = None
+    role_code:         str | None = None
+    term_years:        int | None = None
+    quorum_required:   int | None = None
+    majority_required: str | None = None
+    seats:             int | None = None
+    returning_officer: str | None = None
+
+
+class _DeferIn(BaseModel):
+    deferred_to: str  # YYYY-MM-DD
+    note:        str = ""
+
+
+class _CancelIn(BaseModel):
+    reason: str = ""
+
+
+# ───────────────────────── Role catalog (UK charity) ─────────────────
+# Standard trustee / officer roles per Charity Commission CC3
+# (The Essential Trustee), CC11 (Trustee Expenses and Payments) and
+# the Model Articles for CIOs. Each role carries sensible governance
+# defaults the operator can override.
+CHARITY_ROLES: list[dict[str, Any]] = [
+    # ── Board / Officer posts ────────────────────────────────────────
+    {"code": "CHAIR", "category": "Board officers", "label": "Chair / Chairperson",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Elected from among the trustees. Chairs trustee meetings, provides "
+         "leadership to the board, has the casting vote in a tie (per Articles). "
+         "Typical term: 3 years, max 2 consecutive terms per CC3 good practice. "
+         "Must be an existing trustee at time of election."
+     )},
+    {"code": "VICE_CHAIR", "category": "Board officers", "label": "Vice Chair / Deputy Chair",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Deputises for the Chair in their absence. Elected from existing trustees. "
+         "Supports succession planning per CC3. Typical term: 3 years."
+     )},
+    {"code": "HON_SECRETARY", "category": "Board officers", "label": "Honorary Secretary",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Responsible for calling meetings, taking and keeping minutes, maintaining "
+         "the register of trustees and members, filing annual returns with the Charity "
+         "Commission and Companies House (if a CIO/CLG). Typical term: 3 years."
+     )},
+    {"code": "HON_TREASURER", "category": "Board officers", "label": "Honorary Treasurer",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Oversees financial affairs, reports on finances at trustee meetings, works "
+         "with auditors/examiners, ensures reserves policy (CC19) is followed. Typical "
+         "term: 3 years. Should have relevant financial literacy."
+     )},
+    {"code": "PRESIDENT", "category": "Board officers", "label": "President (honorary)",
+     "term_years": 5, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Ceremonial / figurehead role. Often held by a founder or long-serving member. "
+         "Usually non-voting on the board. Term per the constitution — 5 years typical."
+     )},
+    {"code": "PATRON", "category": "Board officers", "label": "Patron",
+     "term_years": 0, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Honorary role lending reputational support to the charity. No governance "
+         "duties; no fixed term unless specified. Patrons have no legal responsibility "
+         "for the charity's affairs."
+     )},
+    {"code": "AMBASSADOR", "category": "Board officers", "label": "Ambassador",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Represents the charity publicly at events, campaigns and media. No "
+         "governance vote. Typical term: 2 years, renewable."
+     )},
+
+    # ── Trustee posts ────────────────────────────────────────────────
+    {"code": "TRUSTEE", "category": "Trustees", "label": "Trustee (ordinary)",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Collectively responsible for the charity under CC3. Must act in the charity's "
+         "best interests, manage resources responsibly, act with reasonable care and "
+         "skill. Disqualifying criteria apply (CC3 Chapter 5). Trustees must be reported "
+         "to the Charity Commission within 28 days of appointment."
+     )},
+    {"code": "COOPTED_TRUSTEE", "category": "Trustees", "label": "Co-opted Trustee",
+     "term_years": 1, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Trustee brought in for specific skills or experience (finance, legal, "
+         "safeguarding). Typically appointed by the board rather than elected by "
+         "members. Shorter term (1 year) with option to renew."
+     )},
+    {"code": "NOMINATED_TRUSTEE", "category": "Trustees", "label": "Nominated Trustee",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Trustee nominated by an external body (partner charity, local authority, "
+         "faith community, member organisation) under the constitution. Nomination "
+         "body must certify the appointment."
+     )},
+    {"code": "MEMBER_TRUSTEE", "category": "Trustees", "label": "Member Trustee (elected by members)",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Trustee elected by the general membership at the AGM. Term per Articles — "
+         "typically 3 years with rotation so that one-third of member trustees retire "
+         "each year (CC3 recommended)."
+     )},
+    {"code": "YOUTH_TRUSTEE", "category": "Trustees", "label": "Youth Trustee (16–25)",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Trustee aged 16–25. Must be 16+ to be a CIO trustee, 18+ for an incorporated "
+         "charity. Charity Commission encourages youth representation. Term: 2 years."
+     )},
+    {"code": "INDEPENDENT_TRUSTEE", "category": "Trustees", "label": "Independent Trustee",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Trustee with no prior affiliation to the charity, brought in for impartial "
+         "oversight. Often required for larger charities per CC3. Typical term: 3 years."
+     )},
+
+    # ── Lead Trustee roles (portfolio leads) ─────────────────────────
+    {"code": "SAFEGUARDING_LEAD", "category": "Lead trustees", "label": "Safeguarding Lead Trustee",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Lead trustee for safeguarding per Charity Commission safeguarding guidance. "
+         "Ensures policies, training, DBS checks and SIR reporting are in place. "
+         "Typical term: 3 years. Enhanced DBS check required."
+     )},
+    {"code": "RISK_LEAD", "category": "Lead trustees", "label": "Risk Lead Trustee",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Oversees the risk register (CC26) and reports material risks to the board. "
+         "Works with Audit/Finance committees. Typical term: 3 years."
+     )},
+    {"code": "HR_LEAD", "category": "Lead trustees", "label": "HR / People Lead Trustee",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Oversees staff / volunteer welfare, DEI, HR policies, grievances. Chairs "
+         "the Remuneration Committee where one exists. Typical term: 3 years."
+     )},
+    {"code": "DEI_LEAD", "category": "Lead trustees", "label": "Diversity & Inclusion Lead Trustee",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Champions diversity, equity and inclusion across the board and operations. "
+         "Reports on DEI metrics annually (Charity Governance Code). Typical term: 3 years."
+     )},
+    {"code": "FUNDRAISING_LEAD", "category": "Lead trustees", "label": "Fundraising Lead Trustee",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Oversees fundraising strategy and compliance with Fundraising Regulator code "
+         "of practice. Ensures CC20 (charity fundraising) is followed. Typical term: 3 years."
+     )},
+    {"code": "COMMS_LEAD", "category": "Lead trustees", "label": "Communications / PR Lead Trustee",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads external communications, media strategy, reputation management. "
+         "Approves press statements in crisis. Typical term: 3 years."
+     )},
+    {"code": "IT_LEAD", "category": "Lead trustees", "label": "IT / Digital Lead Trustee",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Oversees IT systems, cyber security, data protection (GDPR/UK DPA). ICO "
+         "registration is the Secretary's responsibility; policy sits here."
+     )},
+    {"code": "HS_LEAD", "category": "Lead trustees", "label": "Health & Safety Lead Trustee",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Ensures H&S policies, risk assessments and RIDDOR reporting. Especially "
+         "important for charities running premises, events or vehicles. Typical term: 3 years."
+     )},
+
+    # ── Committee chairs ─────────────────────────────────────────────
+    {"code": "COMMITTEE_CHAIR", "category": "Committees",
+     "label": "Committee Chair (specify committee)",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Chairs a sub-committee that reports to the main board. Must be an existing "
+         "trustee. Specify which committee in Position/Description. Term typically "
+         "aligned with committee's ToR."
+     )},
+    {"code": "FINANCE_CTTE_CHAIR", "category": "Committees", "label": "Finance Committee Chair",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Chairs the Finance Committee. Usually the Treasurer or a trustee with "
+         "finance background. Reviews management accounts, budgets, reserves."
+     )},
+    {"code": "AUDIT_CTTE_CHAIR", "category": "Committees", "label": "Audit & Risk Committee Chair",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Oversees internal controls, external audit relationship, risk register. "
+         "Should be independent of Finance Committee for larger charities."
+     )},
+    {"code": "NOMS_CTTE_CHAIR", "category": "Committees", "label": "Nominations Committee Chair",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads trustee recruitment, skills audit, succession planning. Charity "
+         "Governance Code Principle 3 (Board Composition)."
+     )},
+    {"code": "HR_CTTE_CHAIR", "category": "Committees", "label": "HR / Remuneration Committee Chair",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Oversees staff pay, benefits, CEO appraisal. Required for charities with "
+         "paid staff over income thresholds set by Charity Commission guidance."
+     )},
+    {"code": "SAFE_CTTE_CHAIR", "category": "Committees", "label": "Safeguarding Committee Chair",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Chairs the Safeguarding Committee. Works alongside the Safeguarding Lead "
+         "Trustee. Enhanced DBS check required."
+     )},
+
+    # ── Operational / staff leads ────────────────────────────────────
+    {"code": "CEO", "category": "Operational leads", "label": "Chief Executive (CEO)",
+     "term_years": 0, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Senior paid executive. Appointed by (not elected by) the board, but ratification "
+         "votes may be recorded here. Not a trustee under CC3. Reports to the Chair."
+     )},
+    {"code": "DIRECTOR", "category": "Operational leads", "label": "Director (of Operations / Services)",
+     "term_years": 0, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Senior staff role. Not elected in the governance sense but appointment can "
+         "be ratified here. Reports to CEO or the board."
+     )},
+    {"code": "PROGRAMME_LEAD", "category": "Operational leads", "label": "Programme Lead / Director",
+     "term_years": 0, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads a programme of work (e.g. education, outreach, services). Appointment "
+         "may be ratified here. Term tied to the programme's funding."
+     )},
+    {"code": "PROJECT_LEAD", "category": "Operational leads", "label": "Project Lead / Manager",
+     "term_years": 0, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads a specific project. Term tied to the project. Not a trustee."
+     )},
+    {"code": "VOLUNTEER_LEAD", "category": "Operational leads", "label": "Volunteer Lead / Coordinator",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Coordinates volunteers, their recruitment, training and welfare. Often "
+         "elected by volunteers themselves. Typical term: 2 years."
+     )},
+    {"code": "CAMPAIGN_LEAD", "category": "Operational leads", "label": "Campaign Lead",
+     "term_years": 1, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads a specific campaign (fundraising drive, awareness, advocacy). "
+         "Term aligned with campaign duration."
+     )},
+    {"code": "EVENT_COORD", "category": "Operational leads", "label": "Event Coordinator",
+     "term_years": 1, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Coordinates events (fetes, galas, conferences). Term typically 1 year or "
+         "per-event. Must ensure H&S and licensing compliance."
+     )},
+    {"code": "GRANTS_LEAD", "category": "Operational leads", "label": "Grants / Funding Lead",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads grant applications and funder relationships. Typical term: 2 years."
+     )},
+    {"code": "MEMBERSHIP_SECRETARY", "category": "Operational leads", "label": "Membership Secretary",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Maintains the members' register under CC3 governance. Handles applications, "
+         "resignations, subscription renewals. May or may not be a trustee depending "
+         "on your constitution. Typical term: 2 years."
+     )},
+
+    # ── Faith / temple-specific roles ────────────────────────────────
+    {"code": "CHAPLAINCY_LEAD", "category": "Faith / temple", "label": "Chaplaincy Lead",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads pastoral / chaplaincy services. Specific to religious charities. "
+         "Term per the constitution — 3 years typical."
+     )},
+    {"code": "PRIEST_PUJARI", "category": "Faith / temple", "label": "Priest / Pujari appointment",
+     "term_years": 3, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Appointment / renewal of the officiating priest. For a Hindu temple, the "
+         "pujari. Term per contract; vote records board ratification."
+     )},
+    {"code": "BHAJAN_LEAD", "category": "Faith / temple", "label": "Bhajan / Music Lead",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads devotional music / bhajan sessions. Temple-specific. Typical term: 2 years."
+     )},
+    {"code": "FESTIVAL_COORD", "category": "Faith / temple", "label": "Festival Coordinator",
+     "term_years": 1, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Coordinates seasonal festivals (Diwali, Navratri, etc.). Typically a 1-year "
+         "role or per-festival."
+     )},
+    {"code": "LANGAR_LEAD", "category": "Faith / temple", "label": "Langar / Food Services Lead",
+     "term_years": 1, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads food service (langar, prasad, community meals). Food hygiene Level 2 "
+         "certificate required. Typical term: 1 year."
+     )},
+    {"code": "EDUCATION_LEAD", "category": "Faith / temple", "label": "Education / Pathshala Lead",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads religious / cultural education (pathshala, Sunday school). Safeguarding "
+         "/ DBS required. Typical term: 2 years."
+     )},
+    {"code": "YOUTH_SEWA_LEAD", "category": "Faith / temple", "label": "Youth / Sewa Lead",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads youth programmes and sewa (service) initiatives. Safeguarding / DBS "
+         "required if working with under-18s. Typical term: 2 years."
+     )},
+    {"code": "ELDER_SERVICES_LEAD", "category": "Faith / temple", "label": "Elder Services Lead",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Leads services for elderly members (lunches, transport, befriending). "
+         "Safeguarding of adults at risk applies. Typical term: 2 years."
+     )},
+
+    # ── Representative roles ─────────────────────────────────────────
+    {"code": "MEMBER_REP", "category": "Representatives", "label": "Members' Representative",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Elected by the general membership to represent members on the board or a "
+         "committee. Typical term: 2 years."
+     )},
+    {"code": "STAFF_REP", "category": "Representatives", "label": "Staff Representative (board observer)",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Elected by staff to attend board meetings as observer or voting member "
+         "(per Articles). Encourages staff voice in governance. Typical term: 2 years."
+     )},
+    {"code": "VOLUNTEER_REP", "category": "Representatives", "label": "Volunteer Representative",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Elected by volunteers to represent them in governance. Typical term: 2 years."
+     )},
+    {"code": "BENEFICIARY_REP", "category": "Representatives", "label": "Beneficiary Representative",
+     "term_years": 2, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Represents the voice of beneficiaries on the board. Often required by "
+         "funders. Typical term: 2 years."
+     )},
+    {"code": "FEDERATION_DELEGATE", "category": "Representatives",
+     "label": "Delegate to Federation / NGO Network",
+     "term_years": 1, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Represents the charity at a federation, umbrella body or NGO network. "
+         "Typical term: 1 year, renewable."
+     )},
+
+    # ── External appointments ───────────────────────────────────────
+    {"code": "INDEPENDENT_EXAMINER", "category": "External appointments",
+     "label": "Independent Examiner / Auditor",
+     "term_years": 1, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Appoints the independent examiner (income under £1m) or statutory auditor "
+         "(income over £1m) per Charity Commission thresholds. Reappointed at each AGM."
+     )},
+    {"code": "RETURNING_OFFICER", "category": "External appointments",
+     "label": "Returning Officer (for elections)",
+     "term_years": 1, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Independent officer who certifies election results. Cannot be a candidate "
+         "in the election they oversee. Typical term: 1 year, often renewed."
+     )},
+
+    # ── Motions / resolutions ────────────────────────────────────────
+    {"code": "AGM_RESOLUTION", "category": "Motions / resolutions",
+     "label": "AGM Ordinary Resolution",
+     "term_years": 0, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Members' vote on an ordinary motion at an AGM. 14-day minimum notice "
+         "per Model Articles. Requires a simple majority."
+     )},
+    {"code": "EGM_RESOLUTION", "category": "Motions / resolutions",
+     "label": "EGM / Special Resolution",
+     "term_years": 0, "default_majority": "TWO_THIRDS", "seats": 1,
+     "governance": (
+         "Special resolution at an EGM or AGM: constitution changes, winding up, "
+         "mergers. 21-day minimum notice. Requires a two-thirds majority."
+     )},
+    {"code": "VOTE_OF_NO_CONFIDENCE", "category": "Motions / resolutions",
+     "label": "Vote of No Confidence",
+     "term_years": 0, "default_majority": "TWO_THIRDS", "seats": 1,
+     "governance": (
+         "Formal vote to remove a trustee or officer. Typically requires a two-thirds "
+         "majority per good governance practice. The subject of the vote abstains. "
+         "Legal advice recommended before triggering."
+     )},
+    {"code": "CONSTITUTION_AMEND", "category": "Motions / resolutions",
+     "label": "Constitution / Articles Amendment",
+     "term_years": 0, "default_majority": "TWO_THIRDS", "seats": 1,
+     "governance": (
+         "Amendment to the governing document. Special resolution required (two-thirds "
+         "majority). Charity Commission approval needed for some clauses (objects, "
+         "dissolution, trustee benefits)."
+     )},
+    {"code": "MERGER", "category": "Motions / resolutions", "label": "Merger Approval",
+     "term_years": 0, "default_majority": "TWO_THIRDS", "seats": 1,
+     "governance": (
+         "Vote to merge with another charity. Special resolution required. Must be "
+         "approved by the Charity Commission and, for CIOs/CLGs, Companies House."
+     )},
+    {"code": "DISSOLUTION", "category": "Motions / resolutions", "label": "Dissolution / Winding Up",
+     "term_years": 0, "default_majority": "TWO_THIRDS", "seats": 1,
+     "governance": (
+         "Vote to wind up the charity. Special resolution required. Remaining assets "
+         "must transfer to a charity with similar objects per the dissolution clause. "
+         "Charity Commission approval required."
+     )},
+
+    # ── Catch-all ────────────────────────────────────────────────────
+    {"code": "OTHER", "category": "Other", "label": "Other (specify in title)",
+     "term_years": 0, "default_majority": "SIMPLE", "seats": 1,
+     "governance": (
+         "Non-standard role or motion. Define term and governance rules in the "
+         "Title / Description fields and keep a written note on the board for the "
+         "audit trail."
+     )},
+]
+CHARITY_ROLE_CODES = {r["code"] for r in CHARITY_ROLES}
+ALLOWED_MAJORITIES = {"SIMPLE", "TWO_THIRDS", "ABSOLUTE"}
+
+
+@router.get("/roles")
+async def list_roles(ctx: CurrentSpace) -> dict[str, Any]:
+    """Return the catalog of standard UK charity roles with sensible
+    governance defaults per CC3 / CC11 / Model Articles."""
+    _require_admin(ctx)
+    return {"roles": CHARITY_ROLES}
 
 
 class _CandidateIn(BaseModel):
@@ -198,7 +626,7 @@ async def list_elections(ctx: CurrentSpace) -> dict[str, Any]:
         rows = (await db.execute(text("""
             SELECT e.id::text, e.title, e.position, e.status, e.secret_ballot,
                    e.opened_at, e.closed_at, e.winner_candidate_id::text AS winner_candidate_id,
-                   e.created_at,
+                   e.created_at, e.role_code, e.seats, e.deferred_to,
                    (SELECT COUNT(*) FROM election_candidates c
                      WHERE c.election_id = e.id AND c.withdrew_at IS NULL) AS candidate_count,
                    (SELECT COUNT(*) FROM election_votes v
@@ -211,7 +639,7 @@ async def list_elections(ctx: CurrentSpace) -> dict[str, Any]:
     items = []
     for r in rows:
         d = dict(r)
-        for k in ("opened_at", "closed_at", "created_at"):
+        for k in ("opened_at", "closed_at", "created_at", "deferred_to"):
             if d.get(k) and hasattr(d[k], "isoformat"):
                 d[k] = d[k].isoformat()
         items.append(d)
@@ -223,15 +651,34 @@ async def create_election(body: _CreateIn, ctx: CurrentSpace) -> dict[str, Any]:
     _require_admin(ctx)
     if not body.title.strip():
         raise HTTPException(400, "title is required")
+    role_code = (body.role_code or "TRUSTEE").upper()
+    if role_code not in CHARITY_ROLE_CODES:
+        raise HTTPException(400, f"unknown role_code {role_code}")
+    maj = (body.majority_required or "SIMPLE").upper()
+    if maj not in ALLOWED_MAJORITIES:
+        raise HTTPException(400, f"majority_required must be one of {sorted(ALLOWED_MAJORITIES)}")
+    seats = max(1, int(body.seats or 1))
     async with SessionLocal() as db:
         row = (await db.execute(text("""
-            INSERT INTO elections (title, position, description, secret_ballot, created_by)
-            VALUES (:t, :p, :d, :s, (SELECT id FROM users WHERE email = :email LIMIT 1))
+            INSERT INTO elections (
+                title, position, description, secret_ballot, created_by,
+                role_code, term_years, quorum_required, majority_required,
+                seats, returning_officer
+            )
+            VALUES (
+                :t, :p, :d, :s,
+                (SELECT id FROM users WHERE email = :email LIMIT 1),
+                :rc, :ty, :qr, :mr, :st, :ro
+            )
             RETURNING id::text
         """), {
             "t": body.title.strip(), "p": body.position.strip(),
             "d": body.description.strip(), "s": body.secret_ballot,
             "email": ctx.user_email,
+            "rc": role_code, "ty": max(0, int(body.term_years or 0)),
+            "qr": max(0, int(body.quorum_required or 0)),
+            "mr": maj, "st": seats,
+            "ro": (body.returning_officer or "").strip()[:200],
         })).mappings().first()
         await db.commit()
     return {"id": row["id"] if row else "", "ok": True}
@@ -246,7 +693,10 @@ async def get_election(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
         er = (await db.execute(text("""
             SELECT id::text, title, position, description, status, secret_ballot,
                    opened_at, closed_at, winner_candidate_id::text AS winner_candidate_id,
-                   resolution_note, created_at, updated_at
+                   resolution_note, created_at, updated_at,
+                   role_code, term_years, quorum_required, majority_required,
+                   seats, returning_officer, deferred_to, cancelled_reason,
+                   void_reason
               FROM elections
              WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL
         """), {"id": eid})).mappings().first()
@@ -285,7 +735,7 @@ async def get_election(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
         """), {"id": eid, "email": ctx.user_email})).mappings().first()
 
     e = dict(er)
-    for k in ("opened_at", "closed_at", "created_at", "updated_at"):
+    for k in ("opened_at", "closed_at", "created_at", "updated_at", "deferred_to"):
         if e.get(k) and hasattr(e[k], "isoformat"):
             e[k] = e[k].isoformat()
 
@@ -331,20 +781,36 @@ async def update_election(eid: str, body: _UpdateIn, ctx: CurrentSpace) -> dict[
             raise HTTPException(404, "election not found")
         if er["status"] != "DRAFT":
             raise HTTPException(409, "election is not in DRAFT — can't edit basics")
+        if body.role_code is not None and body.role_code.upper() not in CHARITY_ROLE_CODES:
+            raise HTTPException(400, f"unknown role_code {body.role_code}")
+        if body.majority_required is not None and body.majority_required.upper() not in ALLOWED_MAJORITIES:
+            raise HTTPException(400, f"majority_required must be one of {sorted(ALLOWED_MAJORITIES)}")
         await db.execute(text("""
             UPDATE elections
-               SET title         = COALESCE(:t, title),
-                   position      = COALESCE(:p, position),
-                   description   = COALESCE(:d, description),
-                   secret_ballot = COALESCE(:s, secret_ballot),
-                   updated_at    = NOW()
+               SET title             = COALESCE(:t, title),
+                   position          = COALESCE(:p, position),
+                   description       = COALESCE(:d, description),
+                   secret_ballot     = COALESCE(:s, secret_ballot),
+                   role_code         = COALESCE(:rc, role_code),
+                   term_years        = COALESCE(:ty, term_years),
+                   quorum_required   = COALESCE(:qr, quorum_required),
+                   majority_required = COALESCE(:mr, majority_required),
+                   seats             = COALESCE(:st, seats),
+                   returning_officer = COALESCE(:ro, returning_officer),
+                   updated_at        = NOW()
              WHERE id = CAST(:id AS uuid)
         """), {
             "id": eid,
-            "t": body.title.strip() if body.title is not None else None,
-            "p": body.position.strip() if body.position is not None else None,
-            "d": body.description.strip() if body.description is not None else None,
-            "s": body.secret_ballot,
+            "t":  body.title.strip() if body.title is not None else None,
+            "p":  body.position.strip() if body.position is not None else None,
+            "d":  body.description.strip() if body.description is not None else None,
+            "s":  body.secret_ballot,
+            "rc": body.role_code.upper() if body.role_code is not None else None,
+            "ty": max(0, int(body.term_years)) if body.term_years is not None else None,
+            "qr": max(0, int(body.quorum_required)) if body.quorum_required is not None else None,
+            "mr": body.majority_required.upper() if body.majority_required is not None else None,
+            "st": max(1, int(body.seats)) if body.seats is not None else None,
+            "ro": body.returning_officer.strip()[:200] if body.returning_officer is not None else None,
         })
         await db.commit()
     return {"ok": True}
@@ -465,19 +931,52 @@ async def cast_vote(eid: str, body: _VoteIn, ctx: CurrentSpace) -> dict[str, Any
 
 @router.post("/{eid}/close")
 async def close_voting(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
-    """Close voting and compute the winner. Ties are surfaced as
-    `tied: true` with the full list of tied candidate IDs — the board
-    resolves the tie per their own rules (casting vote, re-vote,
-    coin toss) via /resolve-tie."""
+    """Close voting and compute the winner. Enforces quorum (voids the
+    election if not met), honours multi-seat (picks top `seats`
+    candidates), and enforces the configured majority rule for 1-seat
+    winners. Ties within a seat are surfaced as `tied: true` for the
+    board to resolve per their rules (casting vote / re-vote / coin
+    toss) via /resolve-tie."""
     _require_admin(ctx)
     async with SessionLocal() as db:
-        er = (await db.execute(text(
-            "SELECT status FROM elections WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL"
-        ), {"id": eid})).mappings().first()
+        er = (await db.execute(text("""
+            SELECT status, quorum_required, majority_required, seats, role_code
+              FROM elections
+             WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL
+        """), {"id": eid})).mappings().first()
         if not er:
             raise HTTPException(404, "election not found")
-        if er["status"] != "OPEN":
+        # 'OPEN' is the legacy alias for 'VOTING' — accept either.
+        if er["status"] not in ("OPEN", "VOTING"):
             raise HTTPException(409, f"election is in {er['status']} — can't close")
+
+        # Count distinct voters who actually cast a vote (admin-cast
+        # counted via voter_user_id, public-ballot via election_voter_id).
+        voters_cast = int((await db.execute(text("""
+            SELECT COUNT(*) AS n FROM (
+                SELECT voter_user_id AS vid FROM election_votes
+                 WHERE election_id = CAST(:id AS uuid) AND voter_user_id IS NOT NULL
+                UNION
+                SELECT election_voter_id AS vid FROM election_votes
+                 WHERE election_id = CAST(:id AS uuid) AND election_voter_id IS NOT NULL
+            ) x
+        """), {"id": eid})).mappings().one()["n"])
+
+        quorum = int(er["quorum_required"] or 0)
+        if quorum > 0 and voters_cast < quorum:
+            # Not quorate → void, no winner.
+            await db.execute(text("""
+                UPDATE elections
+                   SET status = 'VOID', closed_at = NOW(),
+                       winner_candidate_id = NULL,
+                       void_reason = :vr, updated_at = NOW()
+                 WHERE id = CAST(:id AS uuid)
+            """), {"id": eid, "vr": f"Quorum not met: {voters_cast}/{quorum} voted"})
+            await db.commit()
+            return {
+                "ok": False, "void": True, "reason": "quorum_not_met",
+                "voters_cast": voters_cast, "quorum_required": quorum,
+            }
 
         tally = (await db.execute(text("""
             SELECT c.id::text AS cid, c.nominee_name,
@@ -490,10 +989,61 @@ async def close_voting(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
           ORDER BY COUNT(v.id) DESC, c.nominee_name ASC
         """), {"id": eid})).mappings().all()
 
-        max_votes = int(tally[0]["votes"]) if tally else 0
-        winners = [t for t in tally if int(t["votes"]) == max_votes and max_votes > 0]
-        tied = len(winners) > 1
-        winner_id = winners[0]["cid"] if (winners and not tied) else None
+        seats = max(1, int(er["seats"] or 1))
+        tied = False
+        winners: list[dict[str, Any]] = []
+        winner_id: str | None = None
+
+        if seats == 1:
+            # Single-seat: need the top candidate; handle tie and
+            # majority threshold (SIMPLE / TWO_THIRDS / ABSOLUTE).
+            max_votes = int(tally[0]["votes"]) if tally else 0
+            top = [t for t in tally if int(t["votes"]) == max_votes and max_votes > 0]
+            tied = len(top) > 1
+            if top and not tied:
+                total = sum(int(t["votes"]) for t in tally)
+                maj = (er["majority_required"] or "SIMPLE").upper()
+                top_votes = int(top[0]["votes"])
+                if maj == "TWO_THIRDS" and total > 0 and (top_votes * 3) < (total * 2):
+                    # No candidate cleared the 2/3 threshold → void.
+                    await db.execute(text("""
+                        UPDATE elections
+                           SET status = 'VOID', closed_at = NOW(),
+                               winner_candidate_id = NULL,
+                               void_reason = :vr, updated_at = NOW()
+                         WHERE id = CAST(:id AS uuid)
+                    """), {"id": eid,
+                           "vr": f"Two-thirds majority not reached ({top_votes}/{total})"})
+                    await db.commit()
+                    return {"ok": False, "void": True,
+                            "reason": "majority_not_reached",
+                            "majority_required": maj}
+                if maj == "ABSOLUTE" and voters_cast > 0 and (top_votes * 2) <= voters_cast:
+                    await db.execute(text("""
+                        UPDATE elections
+                           SET status = 'VOID', closed_at = NOW(),
+                               winner_candidate_id = NULL,
+                               void_reason = :vr, updated_at = NOW()
+                         WHERE id = CAST(:id AS uuid)
+                    """), {"id": eid,
+                           "vr": f"Absolute majority not reached ({top_votes}/{voters_cast})"})
+                    await db.commit()
+                    return {"ok": False, "void": True,
+                            "reason": "majority_not_reached",
+                            "majority_required": maj}
+                winners = top
+                winner_id = top[0]["cid"]
+            else:
+                winners = top
+        else:
+            # Multi-seat: take top `seats` by votes. Tie flagged when
+            # the boundary candidates share the same vote count.
+            scored = [(int(t["votes"]), t) for t in tally if int(t["votes"]) > 0]
+            scored.sort(key=lambda x: (-x[0], x[1]["nominee_name"]))
+            if len(scored) > seats and scored[seats - 1][0] == scored[seats][0]:
+                tied = True
+            winners = [t for v, t in scored[:seats]]
+            winner_id = winners[0]["cid"] if winners else None
 
         await db.execute(text("""
             UPDATE elections
@@ -508,8 +1058,165 @@ async def close_voting(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
         "ok":      True,
         "tied":    tied,
         "winner":  winner_id or "",
+        "winners": [{"candidate_id": w["cid"], "nominee_name": w["nominee_name"]} for w in winners],
         "tally":   [{"candidate_id": t["cid"], "nominee_name": t["nominee_name"], "votes": int(t["votes"])} for t in tally],
+        "voters_cast":     voters_cast,
+        "quorum_required": quorum,
     }
+
+
+@router.post("/{eid}/defer")
+async def defer_election(eid: str, body: _DeferIn, ctx: CurrentSpace) -> dict[str, Any]:
+    """Postpone an election to a later date (DRAFT / OPEN / VOTING →
+    DEFERRED). Common governance scenario: insufficient candidates,
+    AGM cancelled, quorum unlikely to be met. The election retains
+    its roster + candidates so it can be re-opened later."""
+    _require_admin(ctx)
+    try:
+        d = datetime.strptime(body.deferred_to.strip(), "%Y-%m-%d").date()
+    except (ValueError, AttributeError):
+        raise HTTPException(400, "deferred_to must be YYYY-MM-DD") from None
+    async with SessionLocal() as db:
+        er = (await db.execute(text(
+            "SELECT status FROM elections WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL"
+        ), {"id": eid})).mappings().first()
+        if not er:
+            raise HTTPException(404, "election not found")
+        if er["status"] in ("CLOSED", "CANCELLED", "VOID"):
+            raise HTTPException(409, f"can't defer an election in {er['status']}")
+        await db.execute(text("""
+            UPDATE elections
+               SET status = 'DEFERRED', deferred_to = :d,
+                   resolution_note = CASE WHEN :n = '' THEN resolution_note ELSE :n END,
+                   updated_at = NOW()
+             WHERE id = CAST(:id AS uuid)
+        """), {"id": eid, "d": d, "n": body.note.strip()[:1000]})
+        await db.commit()
+    return {"ok": True}
+
+
+@router.post("/{eid}/cancel")
+async def cancel_election(eid: str, body: _CancelIn, ctx: CurrentSpace) -> dict[str, Any]:
+    """Abandon an election with a reason. Unlike delete (soft-delete),
+    cancellation keeps the record for audit — it just stamps a
+    final CANCELLED status."""
+    _require_admin(ctx)
+    async with SessionLocal() as db:
+        er = (await db.execute(text(
+            "SELECT status FROM elections WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL"
+        ), {"id": eid})).mappings().first()
+        if not er:
+            raise HTTPException(404, "election not found")
+        if er["status"] in ("CLOSED", "CANCELLED"):
+            raise HTTPException(409, f"election is already {er['status']}")
+        await db.execute(text("""
+            UPDATE elections
+               SET status = 'CANCELLED', closed_at = NOW(),
+                   cancelled_reason = :r, updated_at = NOW()
+             WHERE id = CAST(:id AS uuid)
+        """), {"id": eid, "r": (body.reason or "").strip()[:500]})
+        await db.commit()
+    return {"ok": True}
+
+
+@router.post("/{eid}/reopen-from-deferred")
+async def reopen_deferred(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
+    """Move a DEFERRED election back to DRAFT so it can be re-prepared
+    (new voter invites, refreshed candidate list) and opened again."""
+    _require_admin(ctx)
+    async with SessionLocal() as db:
+        er = (await db.execute(text(
+            "SELECT status FROM elections WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL"
+        ), {"id": eid})).mappings().first()
+        if not er:
+            raise HTTPException(404, "election not found")
+        if er["status"] != "DEFERRED":
+            raise HTTPException(409, f"only DEFERRED elections can be reopened; this is {er['status']}")
+        await db.execute(text("""
+            UPDATE elections
+               SET status = 'DRAFT', opened_at = NULL, closed_at = NULL,
+                   deferred_to = NULL, updated_at = NOW()
+             WHERE id = CAST(:id AS uuid)
+        """), {"id": eid})
+        await db.commit()
+    return {"ok": True}
+
+
+@router.get("/{eid}/export.csv")
+async def export_csv(eid: str, ctx: CurrentSpace) -> Any:
+    """Audit CSV for a closed election — the tally plus (if not a
+    secret ballot) the per-voter vote log. Suitable for attachment to
+    the AGM minutes."""
+    from fastapi.responses import PlainTextResponse
+    _require_admin(ctx)
+    async with SessionLocal() as db:
+        er = (await db.execute(text("""
+            SELECT title, position, status, role_code, majority_required,
+                   seats, quorum_required, secret_ballot, returning_officer,
+                   closed_at, void_reason, cancelled_reason
+              FROM elections
+             WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL
+        """), {"id": eid})).mappings().first()
+        if not er:
+            raise HTTPException(404, "election not found")
+        tally = (await db.execute(text("""
+            SELECT c.id::text AS cid, c.nominee_name, COUNT(v.id) AS votes
+              FROM election_candidates c
+         LEFT JOIN election_votes v ON v.candidate_id = c.id
+             WHERE c.election_id = CAST(:id AS uuid) AND c.withdrew_at IS NULL
+          GROUP BY c.id, c.nominee_name
+          ORDER BY COUNT(v.id) DESC, c.nominee_name ASC
+        """), {"id": eid})).mappings().all()
+
+        voter_rows: list[Any] = []
+        if not er["secret_ballot"]:
+            voter_rows = (await db.execute(text("""
+                SELECT ev.cast_at,
+                       COALESCE(elv.full_name, u.name, u.email, 'Unknown') AS voter_name,
+                       COALESCE(elv.email, u.email, '') AS voter_email,
+                       c.nominee_name AS vote
+                  FROM election_votes ev
+                  JOIN election_candidates c ON c.id = ev.candidate_id
+             LEFT JOIN election_voters elv ON elv.id = ev.election_voter_id
+             LEFT JOIN users u ON u.id = ev.voter_user_id
+                 WHERE ev.election_id = CAST(:id AS uuid)
+                 ORDER BY ev.cast_at ASC
+            """), {"id": eid})).mappings().all()
+
+    out: list[str] = []
+    out.append("Shital — Election export")
+    out.append(f"Title,{er['title']}")
+    out.append(f"Position,{er['position']}")
+    out.append(f"Role,{er['role_code']}")
+    out.append(f"Status,{er['status']}")
+    out.append(f"Seats,{er['seats']}")
+    out.append(f"Majority rule,{er['majority_required']}")
+    out.append(f"Quorum required,{er['quorum_required']}")
+    out.append(f"Returning officer,{er['returning_officer']}")
+    out.append(f"Secret ballot,{'yes' if er['secret_ballot'] else 'no'}")
+    if er["closed_at"]:
+        out.append(f"Closed at,{er['closed_at'].isoformat()}")
+    if er["void_reason"]:
+        out.append(f"Void reason,{er['void_reason']}")
+    if er["cancelled_reason"]:
+        out.append(f"Cancelled reason,{er['cancelled_reason']}")
+    out.append("")
+    out.append("Tally")
+    out.append("Candidate,Votes")
+    for t in tally:
+        out.append(f"{t['nominee_name']},{int(t['votes'])}")
+    if voter_rows:
+        out.append("")
+        out.append("Vote log (not a secret ballot)")
+        out.append("Cast at,Voter,Email,Vote")
+        for r in voter_rows:
+            out.append(f"{r['cast_at'].isoformat()},{r['voter_name']},{r['voter_email']},{r['vote']}")
+
+    return PlainTextResponse(
+        "\n".join(out) + "\n",
+        headers={"Content-Disposition": f'attachment; filename="election-{eid}.csv"'},
+        media_type="text/csv",
+    )
 
 
 @router.post("/{eid}/resolve-tie")
@@ -677,8 +1384,8 @@ async def _add_voters(eid: str, voters: list[_VoterIn]) -> dict[str, Any]:
         ), {"id": eid})).mappings().first()
         if not er:
             raise HTTPException(404, "election not found")
-        if er["status"] == "CLOSED":
-            raise HTTPException(409, "election is CLOSED — can't add voters")
+        if er["status"] in ("CLOSED", "CANCELLED", "VOID"):
+            raise HTTPException(409, f"election is {er['status']} — can't add voters")
         for v in voters:
             email = (v.email or "").strip().lower()
             name  = (v.full_name or "").strip()
@@ -754,8 +1461,8 @@ async def send_invites(eid: str, ctx: CurrentSpace,
         """), {"id": eid})).mappings().first()
         if not er:
             raise HTTPException(404, "election not found")
-        if er["status"] == "CLOSED":
-            raise HTTPException(409, "election is CLOSED — can't send invites")
+        if er["status"] in ("CLOSED", "CANCELLED", "VOID"):
+            raise HTTPException(409, f"election is {er['status']} — can't send invites")
 
         where_sql = (
             "WHERE election_id = CAST(:eid AS uuid)" if resend_all
@@ -839,8 +1546,8 @@ async def resend_one(eid: str, vid: str, ctx: CurrentSpace) -> dict[str, Any]:
         """), {"id": eid})).mappings().first()
         if not er:
             raise HTTPException(404, "election not found")
-        if er["status"] == "CLOSED":
-            raise HTTPException(409, "election is CLOSED")
+        if er["status"] in ("CLOSED", "CANCELLED", "VOID"):
+            raise HTTPException(409, f"election is {er['status']}")
         v = (await db.execute(text("""
             SELECT id::text, full_name, email
               FROM election_voters

@@ -3178,6 +3178,19 @@ async def _patch_schema() -> None:
             deleted_at      TIMESTAMPTZ
         )""",
         "CREATE INDEX IF NOT EXISTS idx_elections_status ON elections(status) WHERE deleted_at IS NULL",
+        # Governance fields added for UK charity best practice (CC3, CC11,
+        # Model Articles). `role_code` picks from the catalog of standard
+        # charity roles (Chair / Vice Chair / Secretary / Treasurer / etc.)
+        # — `position` is kept for free-text committee names.
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS role_code         VARCHAR(40)  NOT NULL DEFAULT 'TRUSTEE'",
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS term_years        INTEGER      NOT NULL DEFAULT 3",
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS quorum_required   INTEGER      NOT NULL DEFAULT 0",
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS majority_required VARCHAR(20)  NOT NULL DEFAULT 'SIMPLE'",
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS seats             INTEGER      NOT NULL DEFAULT 1",
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS returning_officer VARCHAR(200) NOT NULL DEFAULT ''",
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS deferred_to       DATE",
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS cancelled_reason  VARCHAR(500) NOT NULL DEFAULT ''",
+        "ALTER TABLE elections ADD COLUMN IF NOT EXISTS void_reason       VARCHAR(500) NOT NULL DEFAULT ''",
 
         """CREATE TABLE IF NOT EXISTS election_candidates (
             id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
