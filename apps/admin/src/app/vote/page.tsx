@@ -3,11 +3,12 @@
 // emailed to them, confirms their PIN once to view the ballot, picks
 // a candidate, then confirms the PIN AGAIN to register the vote.
 //
-// This route lives OUTSIDE the (portal) group so the admin auth guard
-// does not apply.
-import { useState, useCallback } from 'react'
+// Token is read from the `?token=` query string rather than a path
+// segment because the admin app is a Next.js static export
+// (next.config.ts `output: 'export'`), which can't ship a dynamic
+// route like /vote/[token]. Query strings work on static HTML.
+import { useState, useCallback, useEffect } from 'react'
 import { API_BASE } from '@/lib/api'
-import { useParams } from 'next/navigation'
 
 interface BallotCandidate { id: string; nominee_name: string; nominee_bio: string }
 interface BallotPayload {
@@ -18,19 +19,27 @@ interface BallotPayload {
   candidates: BallotCandidate[]
 }
 
-type Step = 'pin1' | 'pick' | 'pin2' | 'done' | 'already'
+type Step = 'pin1' | 'pick' | 'pin2' | 'done' | 'already' | 'missing'
 
 export default function PublicBallotPage() {
-  const params = useParams<{ token: string }>()
-  const token = (params?.token as string) || ''
-
-  const [step, setStep] = useState<Step>('pin1')
+  const [token, setToken] = useState('')
+  const [step, setStep] = useState<Step>('missing')
   const [pin, setPin] = useState('')
   const [confirmPin, setConfirmPin] = useState('')
   const [ballot, setBallot] = useState<BallotPayload | null>(null)
   const [chosen, setChosen] = useState<string>('')
   const [error, setError] = useState('')
   const [busy, setBusy]   = useState(false)
+
+  // Pull token from ?token= on the client — can't use useSearchParams in
+  // a static-export page without wrapping in Suspense; a plain
+  // URLSearchParams in an effect is simpler and works offline too.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const t = new URLSearchParams(window.location.search).get('token') || ''
+    if (t) { setToken(t); setStep('pin1') }
+    else   { setStep('missing') }
+  }, [])
 
   const callApi = useCallback(async <T,>(path: string, body: unknown): Promise<T> => {
     const res = await fetch(`${API_BASE}${path}`, {
@@ -92,6 +101,16 @@ export default function PublicBallotPage() {
           <div className="rounded-xl border border-red-500/40 bg-red-500/15 text-red-200 px-4 py-2 text-sm">
             {error}
           </div>
+        )}
+
+        {step === 'missing' && (
+          <section className="rounded-2xl border border-red-500/40 bg-red-500/10 p-5 space-y-2">
+            <p className="text-2xl">⚠️</p>
+            <h2 className="text-lg font-bold">No ballot link</h2>
+            <p className="text-white/70 text-sm">
+              This page is for voting via a unique ballot link sent to your email. Please open the link from your invitation email — it looks like <code className="bg-white/10 px-1 rounded">…/vote?token=XXXX</code>.
+            </p>
+          </section>
         )}
 
         {step === 'pin1' && (

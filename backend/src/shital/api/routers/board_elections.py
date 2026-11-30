@@ -1519,7 +1519,7 @@ async def send_invites(eid: str, ctx: CurrentSpace,
             """), {"vid": v["id"], "th": _hash(token),
                    "ph": _hash_pin(pin, token)})
 
-            link = f"{base_url}/vote/{token}"
+            link = f"{base_url}/vote?token={token}"
             title = er["title"]
             pos   = er["position"] or ""
             subject = f"Ballot: {title}" + (f" ({pos})" if pos else "")
@@ -1599,7 +1599,7 @@ async def resend_one(eid: str, vid: str, ctx: CurrentSpace) -> dict[str, Any]:
         base_url = (getattr(_settings, "admin_base_url", "") or
                     getattr(_settings, "app_base_url", "") or
                     "https://admin.shital.org.uk").rstrip("/")
-        link = f"{base_url}/vote/{token}"
+        link = f"{base_url}/vote?token={token}"
         title = er["title"]
         pos   = er["position"] or ""
         subject = f"Ballot (re-sent): {title}" + (f" ({pos})" if pos else "")
