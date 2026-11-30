@@ -139,3 +139,77 @@ async def search_files(query: str, *, top: int = 25) -> list[dict[str, Any]]:
                     "site_path":    parent.get("path") or parent.get("name") or "",
                 })
     return out
+
+
+async def upload_file(
+    *,
+    site_id:     str,
+    folder_path: str,
+    filename:    str,
+    data:        bytes,
+    content_type: str = "application/octet-stream",
+) -> dict[str, Any]:
+    """Upload a file to a SharePoint site's default document library.
+
+    site_id      — Microsoft Graph site id (e.g., 'shital.sharepoint.com,
+                   {site-guid},{web-guid}'). Admin provides this once via
+                   SHITAL_SP_UPLOAD_SITE_ID env var; the endpoint picks
+                   it up and the operator never has to enter it.
+    folder_path  — Path inside the default drive (e.g., 'Board
+                   Resolutions/RES-ABC123'). Created on the fly if missing.
+    filename     — Final filename in SharePoint.
+    data         — File bytes (small-file path; uses PUT content endpoint
+                   capped at 4 MB per Graph's documented limit).
+
+    Returns the created item's {id, name, web_url, size, modified_at}.
+    Raises RuntimeError with the Graph error payload if upload fails —
+    router turns that into a user-readable response.
+    """
+    if not site_id.strip():
+        raise RuntimeError(
+            "SharePoint upload: SHITAL_SP_UPLOAD_SITE_ID is not configured "
+            "on the backend. Ask an admin to set it to the target SharePoint "
+            "site's Graph id (e.g., 'contoso.sharepoint.com,site-guid,web-guid')."
+        )
+    if len(data) > 4 * 1024 * 1024:
+        raise RuntimeError(
+            "SharePoint upload: file is larger than 4 MB. The small-file "
+            "endpoint handles up to 4 MB; bigger files need the resumable "
+            "upload session path, which isn't wired up here yet."
+        )
+
+    tok = await _token()
+    # Build the path-based upload URL. Graph accepts any depth of folders
+    # and auto-creates missing ones with @microsoft.graph.conflictBehavior.
+    folder = (folder_path or "").strip("/ ")
+    name   = filename.strip()
+    if not name:
+        raise RuntimeError("SharePoint upload: filename is empty.")
+    path   = f"{folder}/{name}" if folder else name
+    url    = f"{_GRAPH}/sites/{site_id}/drive/root:/{path}:/content"
+
+    async with httpx.AsyncClient(timeout=60) as cx:
+        r = await cx.put(
+            url,
+            content=data,
+            headers={
+                "Authorization": f"Bearer {tok}",
+                "Content-Type":  content_type,
+            },
+        )
+    if r.status_code >= 400:
+        try:
+            err = (r.json().get("error") or {}).get("message", "")[:400]
+        except Exception:  # noqa: BLE001
+            err = r.text[:400]
+        logger.warning("sharepoint_upload_http_%s: %s", r.status_code, err)
+        raise RuntimeError(f"SharePoint upload failed ({r.status_code}): {err}")
+
+    body = r.json() or {}
+    return {
+        "id":          body.get("id", ""),
+        "name":        body.get("name", name),
+        "web_url":     body.get("webUrl", ""),
+        "size_bytes":  int(body.get("size", len(data))),
+        "modified_at": body.get("lastModifiedDateTime", ""),
+    }
