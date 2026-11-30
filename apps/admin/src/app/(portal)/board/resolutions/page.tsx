@@ -713,55 +713,12 @@ export default function ResolutionsPage() {
 
                 {wizStep === 'context' && (
                   <div className="w-full space-y-5">
-                    {/* AI draft */}
-                    <div className="rounded-2xl border border-violet-500/30 bg-violet-500/5 p-4">
-                      <div className="flex items-center gap-2 mb-2">
-                        <span className="text-violet-300 text-sm font-black">✨ Draft with AI (Microsoft Copilot)</span>
-                      </div>
-                      <p className="text-white/60 text-xs mb-3">
-                        {form.meeting_id
-                          ? 'Pulls minutes + attached files from the linked meeting and writes a first-pass draft for you to edit.'
-                          : 'Link a meeting in the Basics step (or attach notes below) so the AI has something to work from.'}
-                      </p>
-                      <textarea disabled={locked || aiBusy} value={aiNote} onChange={e => setAiNote(e.target.value)} rows={2}
-                        className={inp + ' resize-none text-xs'}
-                        placeholder="Optional guidance for the AI — e.g. &quot;focus on the Diwali budget decision, retain our usual tone&quot;" />
-                      <div className="flex gap-2 flex-wrap mt-3">
-                        <button onClick={() => aiDraft('draft')} disabled={locked || aiBusy}
-                          className="px-3 py-1.5 rounded-lg bg-violet-500/20 border border-violet-400/40 text-violet-200 text-xs font-bold hover:bg-violet-500/30 disabled:opacity-40">
-                          {aiBusy ? 'Thinking…' : '✨ Draft from meeting'}
-                        </button>
-                        <button onClick={() => aiDraft('finalise')} disabled={locked || aiBusy || !form.title.trim()}
-                          className="px-3 py-1.5 rounded-lg border border-violet-400/40 text-violet-200 text-xs font-bold hover:bg-violet-500/10 disabled:opacity-40">
-                          {aiBusy ? 'Polishing…' : '🪄 Polish & finalise'}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className={lbl}>Background</label>
-                      <RichTextEditor
-                        value={form.background}
-                        onChange={(html) => setForm(p => ({ ...p, background: html }))}
-                        disabled={locked}
-                        placeholder="Why does the board need to decide this, and why now? List the facts, dates, prior decisions, and any regulatory driver."
-                        minHeight={160}
-                      />
-                      <p className="text-white/40 text-xs mt-1">Example: “The 2024 Diwali service hit 4,200 attendees against hall capacity 3,500. A fire-safety review flagged the overflow. The CEO proposes a second service for 2026.”</p>
-                    </div>
-                    <div>
-                      <label className={lbl}>Recommendation</label>
-                      <RichTextEditor
-                        value={form.recommendation}
-                        onChange={(html) => setForm(p => ({ ...p, recommendation: html }))}
-                        disabled={locked}
-                        placeholder="That the board approve / adopt / appoint …"
-                        minHeight={140}
-                      />
-                      <p className="text-white/40 text-xs mt-1">Example: “That the board approve the Diwali 2026 festival plan including a second service on 2 Nov at 6pm, with a total budget of £15,000 from the General Fund and £3,000 contingency, subject to a safety plan sign-off by the Trust Health &amp; Safety lead.”</p>
-                    </div>
-
-                    {/* Attachments — inline so files are one click away. */}
+                    {/* Attachments — hoisted to the TOP of the Context step
+                        per operator feedback 30-Nov. Was previously below
+                        Background + Recommendation (two 140-160px rich-text
+                        editors), which meant the Add files / SharePoint
+                        picker were below the fold on first open and
+                        operators thought the feature didn't exist. */}
                     <div className="rounded-2xl border border-white/10 bg-white/3 p-4">
                       <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
                         <p className="text-white/70 text-xs uppercase tracking-widest font-bold">📎 Supporting files</p>
@@ -800,7 +757,8 @@ export default function ResolutionsPage() {
                       )}
                     </div>
 
-                    {/* External links — inline. SharePoint picker lives inside. */}
+                    {/* External links — hoisted alongside Supporting files
+                        so SharePoint docs + URLs are also above the fold. */}
                     {editing?.id ? (
                       <div className="rounded-2xl border border-white/10 bg-white/3 p-4">
                         <p className="text-white/70 text-xs uppercase tracking-widest font-bold mb-2">🔗 External links</p>
@@ -814,6 +772,54 @@ export default function ResolutionsPage() {
                         Save as draft first — then add URLs or pick SharePoint docs.
                       </div>
                     )}
+
+                    {/* AI draft */}
+                    <div className="rounded-2xl border border-violet-500/30 bg-violet-500/5 p-4">
+                      <div className="flex items-center gap-2 mb-2">
+                        <span className="text-violet-300 text-sm font-black">✨ Draft with AI (Microsoft Copilot)</span>
+                      </div>
+                      <p className="text-white/60 text-xs mb-3">
+                        {form.meeting_id
+                          ? 'Pulls minutes + attached files from the linked meeting and writes a first-pass draft for you to edit.'
+                          : 'Link a meeting in the Basics step (or attach notes above) so the AI has something to work from.'}
+                      </p>
+                      <textarea disabled={locked || aiBusy} value={aiNote} onChange={e => setAiNote(e.target.value)} rows={2}
+                        className={inp + ' resize-none text-xs'}
+                        placeholder="Optional guidance for the AI — e.g. &quot;focus on the Diwali budget decision, retain our usual tone&quot;" />
+                      <div className="flex gap-2 flex-wrap mt-3">
+                        <button onClick={() => aiDraft('draft')} disabled={locked || aiBusy}
+                          className="px-3 py-1.5 rounded-lg bg-violet-500/20 border border-violet-400/40 text-violet-200 text-xs font-bold hover:bg-violet-500/30 disabled:opacity-40">
+                          {aiBusy ? 'Thinking…' : '✨ Draft from meeting'}
+                        </button>
+                        <button onClick={() => aiDraft('finalise')} disabled={locked || aiBusy || !form.title.trim()}
+                          className="px-3 py-1.5 rounded-lg border border-violet-400/40 text-violet-200 text-xs font-bold hover:bg-violet-500/10 disabled:opacity-40">
+                          {aiBusy ? 'Polishing…' : '🪄 Polish & finalise'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className={lbl}>Background</label>
+                      <RichTextEditor
+                        value={form.background}
+                        onChange={(html) => setForm(p => ({ ...p, background: html }))}
+                        disabled={locked}
+                        placeholder="Why does the board need to decide this, and why now? List the facts, dates, prior decisions, and any regulatory driver."
+                        minHeight={160}
+                      />
+                      <p className="text-white/40 text-xs mt-1">Example: “The 2024 Diwali service hit 4,200 attendees against hall capacity 3,500. A fire-safety review flagged the overflow. The CEO proposes a second service for 2026.”</p>
+                    </div>
+                    <div>
+                      <label className={lbl}>Recommendation</label>
+                      <RichTextEditor
+                        value={form.recommendation}
+                        onChange={(html) => setForm(p => ({ ...p, recommendation: html }))}
+                        disabled={locked}
+                        placeholder="That the board approve / adopt / appoint …"
+                        minHeight={140}
+                      />
+                      <p className="text-white/40 text-xs mt-1">Example: “That the board approve the Diwali 2026 festival plan including a second service on 2 Nov at 6pm, with a total budget of £15,000 from the General Fund and £3,000 contingency, subject to a safety plan sign-off by the Trust Health &amp; Safety lead.”</p>
+                    </div>
 
                     {/* Info requests + Comments — less-often-used, still one click
                         via the drawer so they don't compete with the main form. */}
