@@ -64,7 +64,16 @@ export default function BoardElectionsPage() {
   const [newForm, setNewForm] = useState({
     title: '', position: '', description: '', secret_ballot: false,
   })
-  const [candForm, setCandForm] = useState({ nominee_name: '', nominee_bio: '' })
+  // People picker state. Candidates are selected from existing trustees /
+  // staff / employees / volunteers rather than typed as free text so
+  // two elections for the same person don't end up with slightly
+  // different spellings that can't be de-duped.
+  const [showPicker, setShowPicker] = useState(false)
+  const [pickerQuery, setPickerQuery] = useState('')
+  const [pickerKind, setPickerKind]   = useState<'all' | 'trustees' | 'staff' | 'employees' | 'volunteers'>('all')
+  const [pickerResults, setPickerResults] = useState<Array<{ id: string; full_name: string; email: string; role: string; kind: string }>>([])
+  const [pickerBusy, setPickerBusy] = useState(false)
+  const [pickBio, setPickBio] = useState('')
 
   const reload = useCallback(async () => {
     setLoading(true); setError('')
@@ -101,13 +110,35 @@ export default function BoardElectionsPage() {
     } catch (e) { setError(e instanceof Error ? e.message : 'Create failed') }
   }
 
-  async function addCandidate() {
-    if (!picked || !candForm.nominee_name.trim()) return
+  const runPickerSearch = useCallback(async () => {
+    if (!showPicker) return
+    setPickerBusy(true)
+    try {
+      const qs = new URLSearchParams({ kind: pickerKind, limit: '30' })
+      if (pickerQuery.trim()) qs.set('q', pickerQuery.trim())
+      const r = await apiFetch<{ items: typeof pickerResults }>(`/admin/board/elections/people-picker?${qs}`)
+      setPickerResults(r.items || [])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'People search failed')
+    } finally { setPickerBusy(false) }
+  }, [showPicker, pickerQuery, pickerKind])
+
+  useEffect(() => {
+    if (!showPicker) return
+    const t = setTimeout(() => { void runPickerSearch() }, 250)
+    return () => clearTimeout(t)
+  }, [showPicker, pickerQuery, pickerKind, runPickerSearch])
+
+  async function addPickedCandidate(name: string) {
+    if (!picked || !name.trim()) return
     try {
       await apiFetch(`/admin/board/elections/${picked}/candidates`, {
-        method: 'POST', body: JSON.stringify(candForm),
+        method: 'POST',
+        body: JSON.stringify({ nominee_name: name, nominee_bio: pickBio }),
       })
-      setCandForm({ nominee_name: '', nominee_bio: '' })
+      setPickBio('')
+      setShowPicker(false)
+      setPickerQuery('')
       await openDetail(picked)
     } catch (e) { setError(e instanceof Error ? e.message : 'Add candidate failed') }
   }
@@ -305,19 +336,10 @@ export default function BoardElectionsPage() {
                 )}
 
                 {detail.election.status === 'DRAFT' && (
-                  <div className="mt-3 flex gap-2 flex-wrap items-end">
-                    <input placeholder="Nominee name"
-                      value={candForm.nominee_name}
-                      onChange={e => setCandForm(p => ({ ...p, nominee_name: e.target.value }))}
-                      className="flex-1 min-w-[140px] rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-sm text-white" />
-                    <input placeholder="Bio (optional)"
-                      value={candForm.nominee_bio}
-                      onChange={e => setCandForm(p => ({ ...p, nominee_bio: e.target.value }))}
-                      className="flex-1 min-w-[180px] rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-sm text-white" />
-                    <button onClick={addCandidate}
-                      disabled={!candForm.nominee_name.trim()}
-                      className="text-xs px-3 py-1 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30 disabled:opacity-40">
-                      + Add candidate
+                  <div className="mt-3">
+                    <button onClick={() => { setShowPicker(true); setPickerQuery(''); setPickerResults([]) }}
+                      className="text-xs px-3 py-1.5 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30">
+                      🔍 Add candidate — search trustees, staff, volunteers
                     </button>
                   </div>
                 )}
@@ -365,6 +387,71 @@ export default function BoardElectionsPage() {
           )}
         </main>
       </div>
+
+      {/* People picker modal */}
+      {showPicker && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+          <div className="w-full max-w-xl rounded-2xl bg-slate-900 border border-white/10 p-5 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-white font-bold text-lg">🔍 Add candidate</h2>
+                <p className="text-white/50 text-xs">Search existing trustees, staff, employees, volunteers — not free text.</p>
+              </div>
+              <button onClick={() => { setShowPicker(false); setPickBio('') }}
+                className="text-white/40 hover:text-white text-xl leading-none">×</button>
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {(['all', 'trustees', 'staff', 'employees', 'volunteers'] as const).map(k => (
+                <button key={k} onClick={() => setPickerKind(k)}
+                  className={`px-2 py-1 rounded-full border ${pickerKind === k
+                    ? 'bg-saffron-400/20 border-saffron-400/60 text-saffron-200 font-bold'
+                    : 'border-white/10 text-white/60 hover:bg-white/5'}`}>
+                  {k === 'all' ? 'Everyone' : k.charAt(0).toUpperCase() + k.slice(1)}
+                </button>
+              ))}
+            </div>
+            <input placeholder="Type a name or email…" autoFocus
+              value={pickerQuery}
+              onChange={e => setPickerQuery(e.target.value)}
+              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+            <input placeholder="Short bio for this candidate (optional)"
+              value={pickBio}
+              onChange={e => setPickBio(e.target.value)}
+              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+            <div className="max-h-[260px] overflow-y-auto rounded-lg border border-white/5">
+              {pickerBusy ? (
+                <p className="text-white/40 text-sm italic p-3">Searching…</p>
+              ) : pickerResults.length === 0 ? (
+                <p className="text-white/40 text-sm italic p-3">
+                  {pickerQuery.trim()
+                    ? 'No people matched that search. Try a different term or kind.'
+                    : 'Type a name or email above to search.'}
+                </p>
+              ) : (
+                <ul className="divide-y divide-white/5">
+                  {pickerResults.map(r => (
+                    <li key={`${r.kind}:${r.id}`} className="flex items-center gap-2 p-2 hover:bg-white/5">
+                      <div className="flex-1 min-w-0">
+                        <p className="text-white text-sm font-bold">{r.full_name || '(no name)'}</p>
+                        <p className="text-white/40 text-[11px]">
+                          <span className="uppercase tracking-wide text-saffron-300/80">{r.kind}</span>
+                          {r.role && <span> · {r.role}</span>}
+                          {r.email && <span> · {r.email}</span>}
+                        </p>
+                      </div>
+                      <button onClick={() => addPickedCandidate(r.full_name)}
+                        disabled={!r.full_name}
+                        className="text-xs px-3 py-1 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30 disabled:opacity-40">
+                        Add
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* New election modal */}
       {showNew && (

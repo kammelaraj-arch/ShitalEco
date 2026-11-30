@@ -67,6 +67,111 @@ class _ResolveTieIn(BaseModel):
     note:                str = ""
 
 
+# ────────────────────────────── People picker ───────────────────────
+# Returns a searchable union of trustees, staff (users), employees and
+# volunteers so a candidate can be picked from existing people instead
+# of free-text typed (which was error-prone — same name typed two
+# different ways on two elections would NOT dedup).
+
+@router.get("/people-picker")
+async def people_picker(
+    ctx: CurrentSpace,
+    q: str = "",
+    kind: str = "all",
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Search across trustees + staff + employees + volunteers.
+
+    kind: 'all' | 'trustees' | 'staff' | 'employees' | 'volunteers'
+    q:    case-insensitive substring match on name/email.
+    """
+    _require_admin(ctx)
+    q = (q or "").strip().lower()
+    limit = max(1, min(int(limit), 200))
+
+    items: list[dict[str, Any]] = []
+    like = f"%{q}%" if q else "%"
+
+    async with SessionLocal() as db:
+        if kind in ("all", "trustees"):
+            rows = (await db.execute(text("""
+                SELECT id::text, full_name, email, role, 'trustee' AS kind
+                  FROM trustees
+                 WHERE is_active = true
+                   AND (LOWER(full_name) LIKE :like OR LOWER(email) LIKE :like)
+                 ORDER BY full_name ASC
+                 LIMIT :limit
+            """), {"like": like, "limit": limit})).mappings().all()
+            for r in rows:
+                items.append(dict(r))
+
+        if kind in ("all", "staff"):
+            # Staff = users whose role is anything other than DEVOTEE
+            # (ADMIN / SUPER_ADMIN / STAFF / TRUSTEE etc.)
+            rows = (await db.execute(text("""
+                SELECT id::text, name AS full_name, email, role,
+                       'staff' AS kind
+                  FROM users
+                 WHERE is_active = true
+                   AND UPPER(role) <> 'DEVOTEE'
+                   AND (LOWER(name) LIKE :like OR LOWER(email) LIKE :like)
+                 ORDER BY name ASC
+                 LIMIT :limit
+            """), {"like": like, "limit": limit})).mappings().all()
+            for r in rows:
+                items.append(dict(r))
+
+        if kind in ("all", "employees"):
+            # employees table may not have a filter on 'is_active' — safe
+            # query using COALESCE for the name column.
+            try:
+                rows = (await db.execute(text("""
+                    SELECT id::text, COALESCE(full_name, '') AS full_name,
+                           COALESCE(email, '') AS email, '' AS role,
+                           'employee' AS kind
+                      FROM employees
+                     WHERE (LOWER(COALESCE(full_name, '')) LIKE :like
+                         OR LOWER(COALESCE(email, '')) LIKE :like)
+                     ORDER BY full_name ASC
+                     LIMIT :limit
+                """), {"like": like, "limit": limit})).mappings().all()
+                for r in rows:
+                    items.append(dict(r))
+            except Exception:  # noqa: BLE001
+                pass  # table shape varies — skip silently
+
+        if kind in ("all", "volunteers"):
+            try:
+                rows = (await db.execute(text("""
+                    SELECT id::text,
+                           TRIM(COALESCE(first_names, '') || ' ' || COALESCE(surname, '')) AS full_name,
+                           COALESCE(email, '') AS email, '' AS role,
+                           'volunteer' AS kind
+                      FROM volunteers
+                     WHERE (LOWER(COALESCE(first_names, '') || ' ' || COALESCE(surname, '')) LIKE :like
+                         OR LOWER(COALESCE(email, '')) LIKE :like)
+                     ORDER BY first_names ASC
+                     LIMIT :limit
+                """), {"like": like, "limit": limit})).mappings().all()
+                for r in rows:
+                    items.append(dict(r))
+            except Exception:  # noqa: BLE001
+                pass
+
+    # Dedup by (email,name) so the same person appearing in both
+    # trustees and users doesn't show twice.
+    seen: set[tuple[str, str]] = set()
+    out: list[dict[str, Any]] = []
+    for it in items:
+        key = ((it.get("email") or "").strip().lower(),
+               (it.get("full_name") or "").strip().lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(it)
+    return {"items": out[:limit]}
+
+
 # ────────────────────────────── List / Create ────────────────────────
 
 @router.get("")
@@ -141,9 +246,13 @@ async def get_election(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
         """), {"id": eid})).mappings().all()
 
         # Voter list (hidden in secret ballot unless it's the voter themselves)
+        # users.name is the single display-name column on this schema
+        # (NOT first_name/last_name — the 30-Nov 500 traced back to that
+        # mismatch; the SELECT would raise "column u.first_name does not
+        # exist" the moment any vote existed).
         votes = (await db.execute(text("""
             SELECT v.id::text, v.candidate_id::text, v.voter_user_id::text,
-                   COALESCE(u.first_name || ' ' || u.last_name, u.email, 'Unknown') AS voter_name,
+                   COALESCE(NULLIF(u.name, ''), u.email, 'Unknown') AS voter_name,
                    v.cast_at
               FROM election_votes v
          LEFT JOIN users u ON u.id = v.voter_user_id
