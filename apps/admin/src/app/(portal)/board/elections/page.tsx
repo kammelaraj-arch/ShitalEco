@@ -93,6 +93,16 @@ interface VoterRow {
   created_at: string
 }
 
+interface GoverningDoc {
+  id: string
+  title: string
+  filename: string
+  summary: string
+  mime: string
+  available: boolean
+  size_bytes: number
+}
+
 export default function BoardElectionsPage() {
   const [list, setList] = useState<ElectionRow[]>([])
   const [loading, setLoading] = useState(true)
@@ -160,6 +170,56 @@ export default function BoardElectionsPage() {
   const [showAddFree, setShowAddFree] = useState(false)
   const [freeForm, setFreeForm] = useState({ full_name: '', email: '', voter_kind: 'TRUSTEE' })
   const [sendingInvites, setSendingInvites] = useState(false)
+
+  // Governing documents — SHITAL Memorandum & Articles, by-laws, etc.
+  const [govDocs, setGovDocs] = useState<GoverningDoc[]>([])
+  const [emailModalDoc, setEmailModalDoc] = useState<GoverningDoc | null>(null)
+  const [emailForm, setEmailForm] = useState({ to_email: '', message: '' })
+  const [sendingDoc, setSendingDoc] = useState(false)
+
+  useEffect(() => {
+    apiFetch<{ items: GoverningDoc[] }>('/admin/governing-documents')
+      .then(r => setGovDocs(r.items || []))
+      .catch(() => {})
+  }, [])
+
+  function downloadGovDoc(id: string) {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('shital_access_token') || '' : ''
+    fetch(`/api/v1/admin/governing-documents/${id}/download`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then(async r => {
+        if (!r.ok) throw new Error(`Download failed (${r.status})`)
+        const disposition = r.headers.get('content-disposition') || ''
+        const m = /filename="?([^";]+)"?/.exec(disposition)
+        const filename = m?.[1] || `${id}.pdf`
+        const blob = await r.blob()
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url; a.download = filename
+        document.body.appendChild(a); a.click(); a.remove()
+        URL.revokeObjectURL(url)
+      })
+      .catch(e => setError(e instanceof Error ? e.message : 'Download failed'))
+  }
+
+  async function emailGovDoc() {
+    if (!emailModalDoc) return
+    const to = emailForm.to_email.trim()
+    if (!/^.+@.+\..+$/.test(to)) { setError('Enter a valid email address'); return }
+    setSendingDoc(true)
+    try {
+      await apiFetch(`/admin/governing-documents/${emailModalDoc.id}/email`, {
+        method: 'POST',
+        body: JSON.stringify({ to_email: to, message: emailForm.message }),
+      })
+      setEmailModalDoc(null)
+      setEmailForm({ to_email: '', message: '' })
+      alert(`Sent ${emailModalDoc.title} to ${to}.`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Email failed')
+    } finally { setSendingDoc(false) }
+  }
 
   const reload = useCallback(async () => {
     setLoading(true); setError('')
@@ -509,6 +569,45 @@ export default function BoardElectionsPage() {
       </header>
 
       {error && <div className="rounded-xl border border-red-500/30 bg-red-500/10 text-red-300 px-4 py-2 text-sm">{error}</div>}
+
+      {/* Governing documents — SHITAL Articles, Memorandum, etc. */}
+      {govDocs.length > 0 && (
+        <section className="rounded-2xl border border-indigo-500/30 bg-indigo-500/5 p-4">
+          <div className="flex items-start justify-between gap-3 mb-2">
+            <div>
+              <h3 className="text-indigo-200 text-xs font-bold uppercase tracking-widest">📘 Governing documents</h3>
+              <p className="text-white/50 text-[11px]">The authoritative source for trustee rules, quorum, notice periods, and majorities cited in every election wizard.</p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {govDocs.map(d => (
+              <div key={d.id} className={`rounded-xl border p-3 ${d.available ? 'border-white/10 bg-white/5' : 'border-red-500/30 bg-red-500/5'}`}>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-white font-bold text-sm">{d.title}</p>
+                    <p className="text-white/60 text-[11px] mt-1 leading-relaxed">{d.summary}</p>
+                    <p className="text-white/40 text-[10px] mt-1">
+                      {d.available ? `${(d.size_bytes / 1024).toFixed(0)} KB · ${d.mime}` : 'file missing on server'}
+                    </p>
+                  </div>
+                  <div className="shrink-0 flex flex-col gap-1">
+                    <button onClick={() => downloadGovDoc(d.id)}
+                      disabled={!d.available}
+                      className="text-[11px] px-3 py-1 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30 disabled:opacity-40 whitespace-nowrap">
+                      ⬇ Download
+                    </button>
+                    <button onClick={() => { setEmailModalDoc(d); setEmailForm({ to_email: '', message: '' }) }}
+                      disabled={!d.available}
+                      className="text-[11px] px-3 py-1 rounded-lg bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 font-bold hover:bg-indigo-500/30 disabled:opacity-40 whitespace-nowrap">
+                      ✉ Email
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <div className="grid grid-cols-12 gap-4">
         {/* ── List ────────────────────────────────── */}
@@ -1251,6 +1350,42 @@ export default function BoardElectionsPage() {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Email governing document modal */}
+      {emailModalDoc && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-white/10 p-5 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-white font-bold text-lg">✉ Email governing document</h2>
+                <p className="text-white/60 text-xs mt-1">{emailModalDoc.title}</p>
+              </div>
+              <button onClick={() => setEmailModalDoc(null)}
+                className="text-white/40 hover:text-white text-xl leading-none">×</button>
+            </div>
+            <input placeholder="Recipient email address" type="email" autoFocus
+              value={emailForm.to_email}
+              onChange={e => setEmailForm(p => ({ ...p, to_email: e.target.value }))}
+              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+            <textarea placeholder="Optional personal message to include in the email"
+              rows={3} value={emailForm.message}
+              onChange={e => setEmailForm(p => ({ ...p, message: e.target.value }))}
+              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white resize-none" />
+            <p className="text-white/40 text-[11px]">
+              The PDF is attached automatically. Common use: induction pack for a newly appointed trustee (Art 2.2 — members may request a copy of the Memorandum and Articles).
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={() => setEmailModalDoc(null)}
+                className="text-sm text-white/60 px-3 py-1.5 rounded-lg hover:text-white">Cancel</button>
+              <button onClick={emailGovDoc}
+                disabled={sendingDoc || !emailForm.to_email.trim()}
+                className="text-sm px-4 py-1.5 rounded-lg bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 font-bold hover:bg-indigo-500/30 disabled:opacity-40">
+                {sendingDoc ? 'Sending…' : 'Send'}
+              </button>
+            </div>
           </div>
         </div>
       )}
