@@ -412,6 +412,31 @@ export default function BoardElectionsPage() {
                 </div>
               </div>
 
+              {/* Empty-roster banner — surfaces the "add voters" workflow
+                  for elections that were opened before anyone was added */}
+              {voters.length === 0 && detail.election.status !== 'CLOSED' && (
+                <section className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2">
+                  <h3 className="text-amber-200 font-bold text-sm">⚠️ No voters on the roster — no one can cast a ballot</h3>
+                  <p className="text-amber-100/70 text-xs">
+                    Add trustees (or any voters) to this election so they can receive a ballot link. The voters section is further down this page — you can also add them with these shortcuts:
+                  </p>
+                  <div className="flex gap-2 flex-wrap">
+                    <button onClick={importAllTrustees}
+                      className="text-xs px-3 py-1.5 rounded-lg bg-indigo-500/30 border border-indigo-400/60 text-indigo-100 font-bold hover:bg-indigo-500/40">
+                      ⬇ Import active trustees
+                    </button>
+                    <button onClick={() => { setShowVoterPicker(true); setVoterQuery(''); setVoterResults([]) }}
+                      className="text-xs px-3 py-1.5 rounded-lg bg-saffron-500/30 border border-saffron-400/60 text-saffron-100 font-bold hover:bg-saffron-500/40">
+                      🔍 Add from register
+                    </button>
+                    <button onClick={() => setShowAddFree(true)}
+                      className="text-xs px-3 py-1.5 rounded-lg bg-white/10 border border-white/20 text-white/80 hover:bg-white/20">
+                      + By name & email
+                    </button>
+                  </div>
+                </section>
+              )}
+
               {/* Candidates */}
               <section className="rounded-2xl border border-white/10 bg-white/3 p-4">
                 <div className="flex items-center justify-between mb-3">
@@ -511,8 +536,8 @@ export default function BoardElectionsPage() {
                       Voters receive a unique link + 6-digit PIN by email. They confirm the PIN twice (view → cast).
                     </p>
                   </div>
-                  {detail.election.status === 'DRAFT' && (
-                    <div className="flex gap-2">
+                  {detail.election.status !== 'CLOSED' && (
+                    <div className="flex gap-2 flex-wrap">
                       <button onClick={importAllTrustees}
                         className="text-xs px-3 py-1 rounded-lg bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 font-bold hover:bg-indigo-500/30">
                         ⬇ Import active trustees
@@ -531,9 +556,9 @@ export default function BoardElectionsPage() {
 
                 {voters.length === 0 ? (
                   <p className="text-white/40 text-sm italic">
-                    {detail.election.status === 'DRAFT'
-                      ? 'No voters on the roster yet. Add trustees or import them above, then send ballot links.'
-                      : 'No voters on the roster for this election.'}
+                    {detail.election.status === 'CLOSED'
+                      ? 'No voters were on the roster for this election.'
+                      : 'No voters on the roster yet. Use the buttons above to add trustees, pick from the register, or add by name & email — then send ballot links.'}
                   </p>
                 ) : (
                   <>
