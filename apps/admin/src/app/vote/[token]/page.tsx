@@ -1,0 +1,212 @@
+'use client'
+// Public ballot page — no admin auth. Voter arrives via a magic link
+// emailed to them, confirms their PIN once to view the ballot, picks
+// a candidate, then confirms the PIN AGAIN to register the vote.
+//
+// This route lives OUTSIDE the (portal) group so the admin auth guard
+// does not apply.
+import { useState, useCallback } from 'react'
+import { API_BASE } from '@/lib/api'
+import { useParams } from 'next/navigation'
+
+interface BallotCandidate { id: string; nominee_name: string; nominee_bio: string }
+interface BallotPayload {
+  ok: boolean
+  already_voted: boolean
+  election: { title: string; position: string; description: string; secret_ballot: boolean }
+  voter:    { full_name: string; email: string }
+  candidates: BallotCandidate[]
+}
+
+type Step = 'pin1' | 'pick' | 'pin2' | 'done' | 'already'
+
+export default function PublicBallotPage() {
+  const params = useParams<{ token: string }>()
+  const token = (params?.token as string) || ''
+
+  const [step, setStep] = useState<Step>('pin1')
+  const [pin, setPin] = useState('')
+  const [confirmPin, setConfirmPin] = useState('')
+  const [ballot, setBallot] = useState<BallotPayload | null>(null)
+  const [chosen, setChosen] = useState<string>('')
+  const [error, setError] = useState('')
+  const [busy, setBusy]   = useState(false)
+
+  const callApi = useCallback(async <T,>(path: string, body: unknown): Promise<T> => {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (!res.ok) {
+      let msg = `Request failed (${res.status})`
+      try {
+        const data = await res.json()
+        if (data?.detail) msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)
+      } catch {}
+      throw new Error(msg)
+    }
+    return res.json() as Promise<T>
+  }, [])
+
+  async function submitPin1() {
+    if (!/^\d{6}$/.test(pin)) { setError('PIN must be 6 digits'); return }
+    setError(''); setBusy(true)
+    try {
+      const data = await callApi<BallotPayload>(
+        `/public/elections/${encodeURIComponent(token)}/authenticate`, { pin },
+      )
+      setBallot(data)
+      if (data.already_voted) setStep('already')
+      else setStep('pick')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Authentication failed')
+    } finally { setBusy(false) }
+  }
+
+  async function submitVote() {
+    if (!/^\d{6}$/.test(confirmPin)) { setError('Re-enter your 6-digit PIN to confirm'); return }
+    if (!chosen) { setError('Pick a candidate first'); return }
+    setError(''); setBusy(true)
+    try {
+      await callApi(
+        `/public/elections/${encodeURIComponent(token)}/cast`,
+        { pin: confirmPin, candidate_id: chosen },
+      )
+      setStep('done')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Vote failed')
+    } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-slate-900 to-slate-950 text-white flex items-start justify-center p-4 md:p-8">
+      <div className="w-full max-w-lg space-y-4">
+        <header className="text-center space-y-1 pt-4">
+          <div className="text-4xl">🗳️</div>
+          <h1 className="text-2xl font-black">Shital Board Election</h1>
+          <p className="text-white/50 text-xs">Secure ballot · one vote per voter · PIN required</p>
+        </header>
+
+        {error && (
+          <div className="rounded-xl border border-red-500/40 bg-red-500/15 text-red-200 px-4 py-2 text-sm">
+            {error}
+          </div>
+        )}
+
+        {step === 'pin1' && (
+          <section className="rounded-2xl border border-white/10 bg-white/5 p-5 space-y-3">
+            <p className="text-white/70 text-sm">
+              Enter the 6-digit PIN from your invitation email to open your ballot.
+            </p>
+            <input inputMode="numeric" maxLength={6} autoFocus
+              placeholder="● ● ● ● ● ●"
+              value={pin}
+              onChange={e => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              onKeyDown={e => { if (e.key === 'Enter') void submitPin1() }}
+              className="w-full rounded-lg border border-white/20 bg-white/10 px-4 py-3 text-center tracking-[0.5em] text-2xl font-bold" />
+            <button onClick={submitPin1} disabled={busy || pin.length !== 6}
+              className="w-full rounded-lg bg-saffron-500 hover:bg-saffron-400 disabled:opacity-40 text-slate-900 font-black py-3">
+              {busy ? 'Checking…' : 'View ballot →'}
+            </button>
+            <p className="text-white/40 text-[11px] text-center">
+              5 wrong attempts will lock this ballot for 15 minutes.
+            </p>
+          </section>
+        )}
+
+        {step === 'already' && ballot && (
+          <section className="rounded-2xl border border-green-500/40 bg-green-500/10 p-5 space-y-2">
+            <p className="text-2xl">✅</p>
+            <h2 className="text-lg font-bold">You have already voted</h2>
+            <p className="text-white/70 text-sm">
+              Our records show {ballot.voter.full_name} has already cast a vote in <b>{ballot.election.title}</b>. Ballots cannot be changed after they are cast.
+            </p>
+            <p className="text-white/40 text-xs">If this is unexpected, contact the Board Clerk.</p>
+          </section>
+        )}
+
+        {step === 'pick' && ballot && (
+          <section className="rounded-2xl border border-white/10 bg-white/5 p-5 space-y-3">
+            <div>
+              <p className="text-xs uppercase tracking-widest text-white/50">{ballot.election.position || 'Position'}</p>
+              <h2 className="text-xl font-black">{ballot.election.title}</h2>
+              {ballot.election.description && (
+                <p className="text-white/60 text-sm mt-1 whitespace-pre-wrap">{ballot.election.description}</p>
+              )}
+              <p className="text-white/40 text-xs mt-2">
+                Voter: <span className="text-white/80 font-bold">{ballot.voter.full_name}</span> · {ballot.voter.email}
+                {ballot.election.secret_ballot && <> · 🔒 secret ballot</>}
+              </p>
+            </div>
+            <div className="space-y-2 pt-2">
+              {ballot.candidates.map(c => (
+                <label key={c.id}
+                  className={`block cursor-pointer rounded-xl border p-3 transition ${
+                    chosen === c.id
+                      ? 'border-saffron-400 bg-saffron-400/15'
+                      : 'border-white/10 bg-white/5 hover:bg-white/10'
+                  }`}>
+                  <input type="radio" name="candidate"
+                    checked={chosen === c.id}
+                    onChange={() => setChosen(c.id)}
+                    className="mr-3 align-middle" />
+                  <span className="font-bold">{c.nominee_name}</span>
+                  {c.nominee_bio && <p className="text-white/60 text-xs mt-1 ml-6">{c.nominee_bio}</p>}
+                </label>
+              ))}
+            </div>
+            <button onClick={() => { setStep('pin2'); setError(''); setConfirmPin('') }}
+              disabled={!chosen}
+              className="w-full rounded-lg bg-saffron-500 hover:bg-saffron-400 disabled:opacity-40 text-slate-900 font-black py-3">
+              Confirm vote →
+            </button>
+          </section>
+        )}
+
+        {step === 'pin2' && ballot && (
+          <section className="rounded-2xl border border-white/10 bg-white/5 p-5 space-y-3">
+            <h2 className="text-lg font-black">Enter your PIN again to register</h2>
+            <p className="text-white/70 text-sm">
+              You are about to cast your vote for{' '}
+              <b>{ballot.candidates.find(c => c.id === chosen)?.nominee_name}</b>.
+              <br />Enter your 6-digit PIN once more to lock it in. This cannot be undone.
+            </p>
+            <input inputMode="numeric" maxLength={6} autoFocus
+              placeholder="● ● ● ● ● ●"
+              value={confirmPin}
+              onChange={e => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              onKeyDown={e => { if (e.key === 'Enter') void submitVote() }}
+              className="w-full rounded-lg border border-white/20 bg-white/10 px-4 py-3 text-center tracking-[0.5em] text-2xl font-bold" />
+            <div className="flex gap-2">
+              <button onClick={() => setStep('pick')}
+                className="flex-1 rounded-lg border border-white/10 py-3 text-sm hover:bg-white/5">
+                ← Back
+              </button>
+              <button onClick={submitVote} disabled={busy || confirmPin.length !== 6}
+                className="flex-1 rounded-lg bg-green-500 hover:bg-green-400 disabled:opacity-40 text-slate-900 font-black py-3">
+                {busy ? 'Casting…' : '🔒 Cast vote'}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {step === 'done' && ballot && (
+          <section className="rounded-2xl border border-green-500/40 bg-green-500/10 p-5 space-y-3 text-center">
+            <p className="text-5xl">🎉</p>
+            <h2 className="text-xl font-black">Vote registered</h2>
+            <p className="text-white/70 text-sm">
+              Thank you, {ballot.voter.full_name}. Your ballot has been recorded for{' '}
+              <b>{ballot.election.title}</b>.
+            </p>
+            {ballot.election.secret_ballot ? (
+              <p className="text-white/40 text-xs">This was a secret ballot — your choice is sealed in the audit log.</p>
+            ) : (
+              <p className="text-white/40 text-xs">You can close this page now.</p>
+            )}
+          </section>
+        )}
+      </div>
+    </div>
+  )
+}
