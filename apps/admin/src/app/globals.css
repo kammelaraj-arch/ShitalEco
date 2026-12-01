@@ -12,16 +12,35 @@
   --crimson:    #B91C1C;
   --crimson-lt: #E01010;
   --gold:       #FFD700;
+  /* Tell the browser to render native form controls (<select>
+     option lists, date pickers, scrollbars) in dark mode so they
+     match the admin's dark theme — without this the OS-drawn
+     dropdown panel is a blinding white rectangle. */
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
-html { font-family: 'Inter', system-ui, sans-serif; }
+html { font-family: 'Inter', system-ui, sans-serif; color-scheme: dark; }
 
 body {
   background: var(--bg-deep);
   color: white;
   -webkit-font-smoothing: antialiased;
+  color-scheme: dark;
+}
+
+/* Belt-and-braces for native select / option / input so Chromium,
+   Firefox and Safari all render the open popup in dark. Chromium
+   additionally respects the :root color-scheme above; these rules
+   cover the inline-rendered <option> items where some browsers
+   still fall back to light. */
+select, option, input, textarea {
+  color-scheme: dark;
+}
+select option {
+  background-color: #1b0a0a;
+  color: #ffffff;
 }
 
 /* Scrollbar — operator asked for an obviously visible light-coloured
