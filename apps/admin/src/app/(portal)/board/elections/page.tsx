@@ -957,7 +957,7 @@ export default function BoardElectionsPage() {
 
       {/* People picker modal */}
       {showPicker && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[60]">
           <div className="w-full max-w-xl rounded-2xl bg-slate-900 border border-white/10 p-5 space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1022,7 +1022,7 @@ export default function BoardElectionsPage() {
 
       {/* Voter picker modal */}
       {showVoterPicker && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[60]">
           <div className="w-full max-w-xl rounded-2xl bg-slate-900 border border-white/10 p-5 space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1088,7 +1088,7 @@ export default function BoardElectionsPage() {
 
       {/* Free-text add voter modal */}
       {showAddFree && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[60]">
           <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-white/10 p-5 space-y-3">
             <h2 className="text-white font-bold text-lg">Add voter by name & email</h2>
             <p className="text-white/50 text-xs">Use this for an external voter not in any register (e.g. honorary member, auditor).</p>
@@ -1356,7 +1356,7 @@ export default function BoardElectionsPage() {
 
       {/* Email governing document modal */}
       {emailModalDoc && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[60]">
           <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-white/10 p-5 space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div>
