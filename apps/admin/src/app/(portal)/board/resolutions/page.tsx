@@ -68,10 +68,11 @@ interface Attachment {
 }
 
 const STATUS_BADGE: Record<ResStatus, string> = {
-  DRAFT:    'bg-white/10 text-white/70 border-white/20',
-  OPEN:     'bg-blue-500/20 text-blue-400 border-blue-500/30',
-  CLOSED:   'bg-green-500/20 text-green-400 border-green-500/30',
-  ARCHIVED: 'bg-white/5 text-white/40 border-white/10',
+  DRAFT:             'bg-white/10 text-white/70 border-white/20',
+  OPEN:              'bg-blue-500/20 text-blue-400 border-blue-500/30',
+  PENDING_APPROVAL:  'bg-purple-500/20 text-purple-300 border-purple-500/30',
+  CLOSED:            'bg-green-500/20 text-green-400 border-green-500/30',
+  ARCHIVED:          'bg-white/5 text-white/40 border-white/10',
 }
 const OUTCOME_BADGE: Record<string, string> = {
   CARRIED:     'bg-green-500/20 text-green-400 border-green-500/30',
@@ -1014,7 +1015,7 @@ export default function ResolutionsPage() {
                       </div>
                     )}
 
-                    {editing && (editing.status === 'OPEN' || editing.status === 'CLOSED') && (
+                    {editing && (editing.status === 'OPEN' || editing.status === 'PENDING_APPROVAL' || editing.status === 'CLOSED') && (
                       <>
                         <div className="rounded-2xl border border-white/10 bg-white/3 p-4">
                           <p className="text-white/70 text-xs uppercase tracking-widest font-bold mb-2">
