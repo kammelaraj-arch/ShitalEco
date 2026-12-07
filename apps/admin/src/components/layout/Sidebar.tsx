@@ -15,6 +15,7 @@ const NAV_SECTIONS: NavSection[] = [
     label: 'Overview',
     items: [
       { href: '/dashboard',         icon: '🏗️', label: 'Dashboard' },
+      { href: '/my-tasks',          icon: '📌', label: 'My Tasks' },
       { href: '/ai',                icon: '🧠', label: 'Digital Brain' },
       { href: '/ai/inbox',          icon: '📥', label: 'AI Inbox' },
       { href: '/ai/functions',      icon: '⚙️', label: 'Function Registry' },
