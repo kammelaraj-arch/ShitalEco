@@ -40,6 +40,15 @@ function majorityLabel(m: string): string {
 
 type Step = 'pin1' | 'pick' | 'pin2' | 'done' | 'already' | 'missing'
 
+// Simple math-based captcha: display an addition problem the voter
+// must answer before the "Request PIN" button fires. Stops drive-by
+// scripts that try to flood the voter's inbox via the known token.
+function genCaptcha(): { a: number; b: number; answer: number } {
+  const a = Math.floor(Math.random() * 9) + 1
+  const b = Math.floor(Math.random() * 9) + 1
+  return { a, b, answer: a + b }
+}
+
 export default function PublicBallotPage() {
   const [token, setToken] = useState('')
   const [step, setStep] = useState<Step>('missing')
@@ -49,6 +58,19 @@ export default function PublicBallotPage() {
   const [chosen, setChosen] = useState<string>('')
   const [error, setError] = useState('')
   const [busy, setBusy]   = useState(false)
+  // PIN-resend flow state
+  const [reqPinOpen, setReqPinOpen] = useState(false)
+  const [captcha, setCaptcha] = useState(() => genCaptcha())
+  const [captchaInput, setCaptchaInput] = useState('')
+  const [reqBusy, setReqBusy] = useState(false)
+  const [reqMsg, setReqMsg] = useState('')
+  const [reqCooldown, setReqCooldown] = useState(0)
+
+  useEffect(() => {
+    if (reqCooldown <= 0) return
+    const t = setTimeout(() => setReqCooldown(v => v - 1), 1000)
+    return () => clearTimeout(t)
+  }, [reqCooldown])
 
   // Pull token from ?token= on the client — can't use useSearchParams in
   // a static-export page without wrapping in Suspense; a plain
@@ -90,6 +112,30 @@ export default function PublicBallotPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Authentication failed')
     } finally { setBusy(false) }
+  }
+
+  async function requestNewPin() {
+    setReqMsg('')
+    // Captcha gate — client-side solve, server trusts the fresh call
+    if (parseInt(captchaInput, 10) !== captcha.answer) {
+      setReqMsg('Captcha answer is wrong — try again')
+      setCaptcha(genCaptcha()); setCaptchaInput('')
+      return
+    }
+    setReqBusy(true)
+    try {
+      const data = await callApi<{ ok: boolean; note: string }>(
+        `/public/elections/${encodeURIComponent(token)}/request-pin`, {},
+      )
+      setReqMsg(data.note || 'A new PIN has been sent to your email.')
+      setPin('')
+      setReqCooldown(60)
+      setCaptcha(genCaptcha()); setCaptchaInput('')
+      setReqPinOpen(false)
+    } catch (e) {
+      setReqMsg(e instanceof Error ? e.message : 'Request failed')
+      setCaptcha(genCaptcha()); setCaptchaInput('')
+    } finally { setReqBusy(false) }
   }
 
   async function submitVote() {
@@ -150,6 +196,41 @@ export default function PublicBallotPage() {
             <p className="text-white/40 text-[11px] text-center">
               5 wrong attempts will lock this ballot for 15 minutes.
             </p>
+
+            {/* Request-new-PIN flow */}
+            <div className="pt-3 border-t border-white/10 text-center">
+              {!reqPinOpen ? (
+                <button onClick={() => { setReqPinOpen(true); setReqMsg(''); setCaptcha(genCaptcha()); setCaptchaInput('') }}
+                  disabled={reqCooldown > 0}
+                  className="text-xs text-saffron-300 hover:text-saffron-200 underline disabled:text-white/30 disabled:no-underline">
+                  {reqCooldown > 0 ? `Wait ${reqCooldown}s before requesting again` : "Didn't receive the PIN? Request a new one"}
+                </button>
+              ) : (
+                <div className="mt-2 rounded-xl border border-saffron-500/40 bg-saffron-500/5 p-3 space-y-2">
+                  <p className="text-white/70 text-xs">Anti-bot check: solve this to receive a new PIN.</p>
+                  <div className="flex items-center gap-2 justify-center">
+                    <span className="text-white text-base font-bold">{captcha.a} + {captcha.b} =</span>
+                    <input inputMode="numeric" maxLength={2} autoFocus
+                      value={captchaInput}
+                      onChange={e => setCaptchaInput(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                      onKeyDown={e => { if (e.key === 'Enter') void requestNewPin() }}
+                      className="w-14 rounded-lg border border-white/20 bg-white/10 px-2 py-1 text-center text-base font-bold" />
+                  </div>
+                  <div className="flex gap-2 justify-center">
+                    <button onClick={() => setReqPinOpen(false)}
+                      className="text-xs text-white/50 px-3 py-1 rounded hover:text-white">Cancel</button>
+                    <button onClick={requestNewPin}
+                      disabled={reqBusy || !captchaInput}
+                      className="text-xs bg-saffron-500 hover:bg-saffron-400 disabled:opacity-40 text-slate-900 font-bold px-4 py-1 rounded">
+                      {reqBusy ? 'Sending…' : 'Email me a new PIN'}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {reqMsg && (
+                <p className="mt-2 text-saffron-300 text-xs">{reqMsg}</p>
+              )}
+            </div>
           </section>
         )}
 
