@@ -1202,6 +1202,16 @@ export default function ResolutionsPage() {
                         )}
                       </div>
                     )}
+
+                    {/* Voter roster — default = every active trustee */}
+                    {editing && editing.id && (editing.status === 'OPEN' || editing.status === 'CLOSED') && (
+                      <ResolutionVoterRoster resolutionId={editing.id} status={editing.status} />
+                    )}
+
+                    {/* Audit trail */}
+                    {editing && editing.id && (
+                      <ResolutionAuditLog resolutionId={editing.id} />
+                    )}
                   </aside>
                 </div>
               </div>
@@ -1603,3 +1613,182 @@ function RisksPanel({ resolutionId, locked }: { resolutionId: string; locked: bo
 // surfaces it held (files, external links, info-requests, comments) now
 // live inside <CollabDrawer>. The wizard page only owns the trigger
 // button; the drawer owns its own tab state.)
+
+
+// ─── Voter roster panel ──────────────────────────────────────────────────
+// Defaults to every active trustee (see backend GET /voters endpoint).
+// Shows per-trustee status (Not sent / Sent / Voted / with choice) and
+// a Resend button that rotates the token.
+
+interface ResolutionVoter {
+  trustee_id: string
+  full_name: string
+  email: string
+  role: string
+  has_token: boolean
+  sent_at: string | null
+  last_used_at: string | null
+  used_count: number
+  choice: string | null
+  voted_at: string | null
+  anonymous: boolean | null
+}
+
+function ResolutionVoterRoster({
+  resolutionId, status,
+}: { resolutionId: string; status: string }) {
+  const [voters, setVoters] = useState<ResolutionVoter[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [busyId, setBusyId] = useState<string>('')
+
+  const reload = useCallback(async () => {
+    setLoading(true); setError('')
+    try {
+      const r = await apiFetch<{ items: ResolutionVoter[] }>(
+        `/admin/board/resolutions/${resolutionId}/voters`,
+      )
+      setVoters(r.items || [])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to load voter roster')
+    } finally { setLoading(false) }
+  }, [resolutionId])
+
+  useEffect(() => { void reload() }, [reload])
+
+  async function resend(trusteeId: string) {
+    if (!confirm('Rotate this trustee\'s link and re-email them? The previous link stops working.')) return
+    setBusyId(trusteeId); setError('')
+    try {
+      await apiFetch(
+        `/admin/board/resolutions/${resolutionId}/voters/${trusteeId}/resend`,
+        { method: 'POST' },
+      )
+      await reload()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Resend failed')
+    } finally { setBusyId('') }
+  }
+
+  const voted   = voters.filter(v => v.choice).length
+  const sent    = voters.filter(v => v.has_token && !v.choice).length
+  const pending = voters.filter(v => !v.has_token).length
+
+  return (
+    <div className="rounded-2xl border border-white/10 bg-[#0e1626] p-4">
+      <p className="text-white/40 text-[10px] font-bold uppercase tracking-widest mb-3">
+        Voter roster · all active trustees
+      </p>
+      {loading ? (
+        <p className="text-white/40 text-sm italic">Loading…</p>
+      ) : error ? (
+        <p className="text-red-300 text-xs">{error}</p>
+      ) : voters.length === 0 ? (
+        <p className="text-white/40 text-sm italic">No active trustees on the register.</p>
+      ) : (
+        <>
+          <ul className="space-y-1">
+            {voters.map(v => {
+              const badge =
+                v.choice          ? { label: `✓ ${v.choice}`, cls: 'text-green-300 bg-green-500/15 border-green-500/30' } :
+                v.last_used_at    ? { label: 'Opened',        cls: 'text-saffron-300 bg-saffron-500/15 border-saffron-500/30' } :
+                v.has_token       ? { label: 'Sent',          cls: 'text-indigo-300 bg-indigo-500/15 border-indigo-500/30' } :
+                                    { label: 'Not sent',      cls: 'text-white/50 bg-white/5 border-white/10' }
+              return (
+                <li key={v.trustee_id} className="flex items-center gap-2 rounded-xl border border-white/5 bg-white/3 px-3 py-1.5 text-sm">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-white font-bold truncate">{v.full_name} <span className="text-white/40 font-normal">· {v.email || 'no email'}</span></p>
+                    <p className="text-[10px] text-white/40 uppercase tracking-wider">
+                      {v.role}
+                      {v.voted_at && <> · voted {new Date(v.voted_at).toLocaleString('en-GB')}</>}
+                      {!v.voted_at && v.sent_at && <> · sent {new Date(v.sent_at).toLocaleString('en-GB')}</>}
+                    </p>
+                  </div>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${badge.cls}`}>{badge.label}</span>
+                  {status === 'OPEN' && v.email && !v.choice && (
+                    <button onClick={() => resend(v.trustee_id)}
+                      disabled={busyId === v.trustee_id}
+                      className="text-[11px] text-indigo-300 hover:text-indigo-200 underline disabled:opacity-40">
+                      {busyId === v.trustee_id ? 'Resending…' : 'Resend'}
+                    </button>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+          <p className="text-white/40 text-[11px] mt-3 pt-3 border-t border-white/10">
+            {voted} voted · {sent} invited not yet voted · {pending} not yet invited
+          </p>
+        </>
+      )}
+    </div>
+  )
+}
+
+
+// ─── Audit log panel ──────────────────────────────────────────────────────
+
+interface AuditEntry {
+  id: string
+  action: string
+  entity_type: string
+  actor_name: string
+  ip_address: string
+  user_agent: string
+  metadata: Record<string, unknown>
+  created_at: string
+}
+
+function ResolutionAuditLog({ resolutionId }: { resolutionId: string }) {
+  const [entries, setEntries] = useState<AuditEntry[]>([])
+  const [open, setOpen] = useState(false)
+  const [loading, setLoading] = useState(false)
+
+  const reload = useCallback(async () => {
+    if (!open) return
+    setLoading(true)
+    try {
+      const r = await apiFetch<{ items: AuditEntry[] }>(
+        `/admin/board/resolutions/${resolutionId}/audit-log?limit=100`,
+      )
+      setEntries(r.items || [])
+    } catch { setEntries([]) }
+    finally { setLoading(false) }
+  }, [open, resolutionId])
+
+  useEffect(() => { void reload() }, [reload])
+
+  return (
+    <div className="rounded-2xl border border-white/10 bg-[#0e1626] p-4">
+      <button onClick={() => setOpen(o => !o)}
+        className="w-full flex items-center justify-between text-white/40 text-[10px] font-bold uppercase tracking-widest">
+        <span>📜 Audit trail</span>
+        <span className="text-white/60">{open ? '▲' : '▼'}</span>
+      </button>
+      {open && (
+        <div className="mt-3">
+          {loading ? (
+            <p className="text-white/40 text-sm italic">Loading…</p>
+          ) : entries.length === 0 ? (
+            <p className="text-white/40 text-sm italic">No audit entries yet.</p>
+          ) : (
+            <ul className="space-y-1 text-[11px] max-h-96 overflow-y-auto">
+              {entries.map(e => (
+                <li key={e.id} className="rounded-lg border border-white/5 bg-white/3 px-2 py-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-saffron-300">{e.action}</span>
+                    <span className="text-white/40">{new Date(e.created_at).toLocaleString('en-GB')}</span>
+                  </div>
+                  <div className="text-white/50 mt-0.5">
+                    {e.actor_name || 'system'}
+                    {e.ip_address && <> · {e.ip_address}</>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

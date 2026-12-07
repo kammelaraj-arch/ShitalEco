@@ -1801,3 +1801,35 @@ async def public_cast(
                      election_id=voter["election_id"], request=request)
         await db.commit()
     return {"ok": True}
+
+
+# ─── Audit trail viewer ──────────────────────────────────────────────────
+
+@router.get("/{eid}/audit-log")
+async def get_election_audit_log(
+    eid: str, ctx: CurrentSpace, limit: int = 200,
+) -> dict[str, Any]:
+    """Audit trail for an election — every invite_sent, ballot_opened,
+    pin_fail, vote_cast, resend, voter add/remove. Ordered newest first.
+    The `metadata` column carries full detail per action (which voter,
+    attempts, etc.)."""
+    _require_admin(ctx)
+    lim = max(1, min(int(limit or 200), 1000))
+    async with SessionLocal() as db:
+        rows = (await db.execute(text("""
+            SELECT id::text, action, entity_type,
+                   actor_name, ip_address, user_agent,
+                   metadata, created_at
+              FROM board_audit_log
+             WHERE entity_type = 'election'
+               AND entity_id   = CAST(:eid AS uuid)
+             ORDER BY created_at DESC
+             LIMIT :lim
+        """), {"eid": eid, "lim": lim})).mappings().all()
+    items = []
+    for r in rows:
+        d = dict(r)
+        if d.get("created_at") and hasattr(d["created_at"], "isoformat"):
+            d["created_at"] = d["created_at"].isoformat()
+        items.append(d)
+    return {"items": items}

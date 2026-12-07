@@ -682,3 +682,176 @@ async def admin_list_invites(
             if it.get(k) is not None:
                 it[k] = it[k].isoformat() if hasattr(it[k], "isoformat") else it[k]
     return {"items": items}
+
+
+# ─── Admin: voter roster for a resolution (parity with elections) ────────────
+
+@router.get("/admin/board/resolutions/{resolution_id}/voters")
+async def list_resolution_voters(
+    resolution_id: str, ctx: CurrentSpace,
+) -> dict[str, Any]:
+    """Voter roster for a resolution — every active trustee joined with
+    whether a token has been issued, whether they've cast a vote, their
+    choice, and timing. Shown on the resolution detail page so operators
+    can see at a glance who still needs to vote and resend to just those
+    who haven't."""
+    _require_admin(ctx)
+    if not _looks_uuid(resolution_id):
+        raise HTTPException(400, detail="resolution_id must be UUID")
+
+    from sqlalchemy import text
+
+    from shital.core.fabrics.database import SessionLocal
+
+    async with SessionLocal() as db:
+        res = (await db.execute(text("""
+            SELECT id, status FROM resolutions WHERE id::text = :id
+        """), {"id": resolution_id})).mappings().one_or_none()
+        if not res:
+            raise HTTPException(404, detail="Resolution not found")
+
+        rows = (await db.execute(text("""
+            SELECT t.id::text        AS trustee_id,
+                   t.full_name,
+                   t.email,
+                   t.role,
+                   t.is_active,
+                   tok.token         AS has_token,
+                   tok.sent_at,
+                   tok.last_used_at,
+                   tok.used_count,
+                   v.choice,
+                   v.voted_at,
+                   v.anonymous
+              FROM trustees t
+         LEFT JOIN resolution_vote_tokens tok
+                 ON tok.resolution_id::text = :rid AND tok.trustee_id = t.id
+         LEFT JOIN resolution_votes v
+                 ON v.resolution_id::text   = :rid AND v.trustee_id   = t.id
+             WHERE t.is_active = true
+             ORDER BY t.role, t.full_name
+        """), {"rid": resolution_id})).mappings().all()
+
+    items = []
+    for r in rows:
+        d = dict(r)
+        for k in ("sent_at", "last_used_at", "voted_at"):
+            if d.get(k) and hasattr(d[k], "isoformat"):
+                d[k] = d[k].isoformat()
+        d["has_token"] = bool(d.get("has_token"))
+        items.append(d)
+    return {"items": items, "resolution_status": res["status"]}
+
+
+@router.post("/admin/board/resolutions/{resolution_id}/voters/{trustee_id}/resend")
+async def resend_resolution_vote_invite(
+    resolution_id: str, trustee_id: str,
+    request: Request, ctx: CurrentSpace,
+) -> dict[str, Any]:
+    """Rotate the trustee's token for this resolution and re-email them.
+    The previous link they held is invalidated. Used when a trustee lost
+    the email, their PIN is locked, or admin wants to re-prompt."""
+    _require_admin(ctx)
+    if not _looks_uuid(resolution_id) or not _looks_uuid(trustee_id):
+        raise HTTPException(400, detail="IDs must be UUIDs")
+
+    from sqlalchemy import text
+
+    from shital.core.fabrics.database import SessionLocal
+
+    now = datetime.now(UTC)
+    async with SessionLocal() as db:
+        res = (await db.execute(text("""
+            SELECT id, title, status FROM resolutions WHERE id::text = :id
+        """), {"id": resolution_id})).mappings().one_or_none()
+        if not res:
+            raise HTTPException(404, detail="Resolution not found")
+        if res["status"] != "OPEN":
+            raise HTTPException(
+                400,
+                detail=f"Can only resend on an OPEN resolution; current: {res['status']}",
+            )
+        t = (await db.execute(text("""
+            SELECT id, full_name, email FROM trustees
+             WHERE id::text = :id AND is_active = true
+        """), {"id": trustee_id})).mappings().one_or_none()
+        if not t:
+            raise HTTPException(404, detail="Trustee not found or inactive")
+        if not t["email"]:
+            raise HTTPException(400, detail="Trustee has no email on file")
+
+        # Rotate — delete the old row (and any stashed vote? No — votes stay),
+        # insert a new token row. One row per (resolution, trustee) so upsert.
+        new_token = secrets.token_urlsafe(40)
+        await db.execute(text("""
+            INSERT INTO resolution_vote_tokens
+                (id, token, resolution_id, trustee_id, sent_via, sent_at, used_count)
+            VALUES (:id, :tok, :rid, :tid, 'EMAIL', :now, 0)
+            ON CONFLICT (resolution_id, trustee_id)
+            DO UPDATE SET token = EXCLUDED.token,
+                          sent_at = EXCLUDED.sent_at,
+                          used_count = 0,
+                          last_used_at = NULL
+        """), {
+            "id": str(uuid.uuid4()), "tok": new_token,
+            "rid": resolution_id, "tid": trustee_id, "now": now,
+        })
+
+        try:
+            await _send_invite_email(
+                full_name=t["full_name"], email=t["email"], token=new_token,
+                resolution_title=res["title"],
+                resolution_id=resolution_id,
+                triggered_by=ctx.user_email,
+            )
+        except Exception as exc:
+            await db.commit()
+            raise HTTPException(502, detail=f"email send failed: {exc}") from exc
+
+        await _audit(
+            db, action="VOTE_INVITE_RESENT", entity_type="resolutions",
+            entity_id=resolution_id, actor_id=str(ctx.user_id),
+            actor_name=ctx.user_email,
+            metadata={"trustee_id": trustee_id, "trustee_name": t["full_name"]},
+            ip=(request.client.host if request.client else ""),
+            ua=request.headers.get("user-agent", ""),
+        )
+        await db.commit()
+
+    return {"success": True, "trustee_id": trustee_id}
+
+
+@router.get("/admin/board/resolutions/{resolution_id}/audit-log")
+async def get_resolution_audit_log(
+    resolution_id: str, ctx: CurrentSpace, limit: int = 200,
+) -> dict[str, Any]:
+    """Audit trail for a resolution — every invite sent, PIN set, vote
+    cast, status change, admin action. Ordered newest first. The
+    `metadata` column carries full detail per action."""
+    _require_admin(ctx)
+    if not _looks_uuid(resolution_id):
+        raise HTTPException(400, detail="resolution_id must be UUID")
+    limit = max(1, min(int(limit or 200), 1000))
+
+    from sqlalchemy import text
+
+    from shital.core.fabrics.database import SessionLocal
+
+    async with SessionLocal() as db:
+        rows = (await db.execute(text("""
+            SELECT id::text, action, entity_type,
+                   actor_name, ip_address, user_agent,
+                   metadata, created_at
+              FROM board_audit_log
+             WHERE entity_type = 'resolutions'
+               AND entity_id::text = :rid
+             ORDER BY created_at DESC
+             LIMIT :lim
+        """), {"rid": resolution_id, "lim": limit})).mappings().all()
+    items = []
+    for r in rows:
+        d = dict(r)
+        if d.get("created_at") and hasattr(d["created_at"], "isoformat"):
+            d["created_at"] = d["created_at"].isoformat()
+        items.append(d)
+    return {"items": items}
