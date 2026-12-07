@@ -1646,7 +1646,11 @@ async def _voter_by_token(db: Any, token: str) -> dict[str, Any]:
                v.election_id::text AS election_id,
                v.full_name, v.email, v.pin_hash, v.voted_at,
                v.failed_attempts, v.locked_until, v.opened_at,
-               e.title, e.position, e.description, e.status, e.secret_ballot
+               e.title, e.position, e.description, e.status, e.secret_ballot,
+               e.role_code, e.term_years, e.quorum_required,
+               e.majority_required, e.seats, e.returning_officer,
+               e.opened_at AS election_opened_at,
+               e.closed_at AS election_closed_at
           FROM election_voters v
           JOIN elections e ON e.id = v.election_id
          WHERE v.token_hash = :h AND e.deleted_at IS NULL
@@ -1712,14 +1716,24 @@ async def public_authenticate(
         """), {"eid": voter["election_id"]})).mappings().all()
         await db.commit()
 
+    opened_at_s = voter["election_opened_at"].isoformat() if voter.get("election_opened_at") else ""
+    closed_at_s = voter["election_closed_at"].isoformat() if voter.get("election_closed_at") else ""
     return {
         "ok": True,
         "already_voted": voter["voted_at"] is not None,
         "election": {
-            "title":         voter["title"],
-            "position":      voter["position"] or "",
-            "description":   voter["description"] or "",
-            "secret_ballot": voter["secret_ballot"],
+            "title":             voter["title"],
+            "position":          voter["position"] or "",
+            "description":      voter["description"] or "",
+            "secret_ballot":    voter["secret_ballot"],
+            "role_code":        voter["role_code"] or "",
+            "term_years":       int(voter["term_years"] or 0),
+            "quorum_required":  int(voter["quorum_required"] or 0),
+            "majority_required": voter["majority_required"] or "SIMPLE",
+            "seats":            int(voter["seats"] or 1),
+            "returning_officer": voter["returning_officer"] or "",
+            "opened_at":        opened_at_s,
+            "closed_at":        closed_at_s,
         },
         "voter": {
             "full_name": voter["full_name"],

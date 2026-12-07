@@ -14,9 +14,28 @@ interface BallotCandidate { id: string; nominee_name: string; nominee_bio: strin
 interface BallotPayload {
   ok: boolean
   already_voted: boolean
-  election: { title: string; position: string; description: string; secret_ballot: boolean }
+  election: {
+    title:             string
+    position:          string
+    description:       string
+    secret_ballot:     boolean
+    role_code:         string
+    term_years:        number
+    quorum_required:   number
+    majority_required: 'SIMPLE' | 'TWO_THIRDS' | 'ABSOLUTE' | string
+    seats:             number
+    returning_officer: string
+    opened_at:         string
+    closed_at:         string
+  }
   voter:    { full_name: string; email: string }
   candidates: BallotCandidate[]
+}
+
+function majorityLabel(m: string): string {
+  if (m === 'TWO_THIRDS') return 'Two-thirds majority (66.67%)'
+  if (m === 'ABSOLUTE')   return 'Absolute majority (50%+1 of all voters)'
+  return 'Simple majority (50%+1 of voters)'
 }
 
 type Step = 'pin1' | 'pick' | 'pin2' | 'done' | 'already' | 'missing'
@@ -148,7 +167,7 @@ export default function PublicBallotPage() {
         {step === 'pick' && ballot && (
           <section className="rounded-2xl border border-white/10 bg-white/5 p-5 space-y-3">
             <div>
-              <p className="text-xs uppercase tracking-widest text-white/50">{ballot.election.position || 'Position'}</p>
+              <p className="text-xs uppercase tracking-widest text-white/50">{ballot.election.position || ballot.election.role_code || 'Position'}</p>
               <h2 className="text-xl font-black">{ballot.election.title}</h2>
               {ballot.election.description && (
                 <p className="text-white/60 text-sm mt-1 whitespace-pre-wrap">{ballot.election.description}</p>
@@ -156,6 +175,36 @@ export default function PublicBallotPage() {
               <p className="text-white/40 text-xs mt-2">
                 Voter: <span className="text-white/80 font-bold">{ballot.voter.full_name}</span> · {ballot.voter.email}
                 {ballot.election.secret_ballot && <> · 🔒 secret ballot</>}
+              </p>
+            </div>
+
+            {/* Governance ribbon — shown so the voter knows what they
+                are committing the winner to (term, quorum, majority
+                rule, returning officer) before casting. */}
+            <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3 space-y-1">
+              <p className="text-indigo-200 text-[10px] font-bold uppercase tracking-wider">
+                📘 Governance
+              </p>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+                {ballot.election.role_code && (
+                  <span className="text-white/80">Role: <b className="text-white">{ballot.election.role_code}</b></span>
+                )}
+                {ballot.election.term_years > 0 && (
+                  <span className="text-white/80">Term: <b className="text-white">{ballot.election.term_years} year{ballot.election.term_years === 1 ? '' : 's'}</b></span>
+                )}
+                <span className="text-white/80">Seats: <b className="text-white">{ballot.election.seats}</b></span>
+                <span className="text-white/80">Decided by: <b className="text-white">{majorityLabel(ballot.election.majority_required)}</b></span>
+                {ballot.election.quorum_required > 0 && (
+                  <span className="text-white/80">Quorum: <b className="text-white">{ballot.election.quorum_required} voter{ballot.election.quorum_required === 1 ? '' : 's'}</b></span>
+                )}
+              </div>
+              {ballot.election.returning_officer && (
+                <p className="text-indigo-200/80 text-[11px] pt-1">
+                  Returning officer: <b className="text-white">{ballot.election.returning_officer}</b> (certifies the result; contact for any issue)
+                </p>
+              )}
+              <p className="text-indigo-200/70 text-[11px] pt-1 italic">
+                Tied votes are resolved per the Articles of Association (Chair&apos;s casting vote at Board, re-vote at next meeting at a General Meeting).
               </p>
             </div>
             <div className="space-y-2 pt-2">
