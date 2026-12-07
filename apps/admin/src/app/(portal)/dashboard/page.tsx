@@ -130,6 +130,8 @@ export default function DashboardPage() {
         <p className="text-white/40 mt-1">Here&apos;s what&apos;s happening at Shital today</p>
       </div>
 
+      <MyTasksPanel />
+
       {loading ? (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-5">
           {[...Array(4)].map((_, i) => (
@@ -365,5 +367,112 @@ export default function DashboardPage() {
         )}
       </motion.div>
     </div>
+  )
+}
+
+
+// ─── My Tasks panel ──────────────────────────────────────────────────────
+// Pulls /admin/me/tasks and groups by kind. Chips filter the list.
+// Click a row → navigate to the entity's page.
+
+interface MyTask {
+  kind: string
+  entity_id: string
+  title: string
+  status: string
+  action: string
+  due_at: string | null
+  href: string
+  created_at: string
+  sub: string
+  opened: boolean
+}
+
+const KIND_META: Record<string, { label: string; icon: string; color: string }> = {
+  election_vote:     { label: 'Vote on election',       icon: '🗳️', color: 'bg-saffron-500/15 text-saffron-300 border-saffron-500/30' },
+  resolution_vote:   { label: 'Vote on resolution',     icon: '📋', color: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
+  election_draft:    { label: 'Finish election setup',  icon: '📝', color: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30' },
+  resolution_draft:  { label: 'Finish resolution draft',icon: '📝', color: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30' },
+  election_deferred: { label: 'Deferred election',      icon: '⏸️', color: 'bg-zinc-500/15 text-zinc-300 border-zinc-500/30' },
+}
+
+function MyTasksPanel() {
+  const [items, setItems] = useState<MyTask[]>([])
+  const [counts, setCounts] = useState<Record<string, number>>({})
+  const [loading, setLoading] = useState(true)
+  const [filter, setFilter] = useState<string>('ALL')
+
+  useEffect(() => {
+    let alive = true
+    apiFetch<{ items: MyTask[]; counts: Record<string, number>; total: number }>('/admin/me/tasks')
+      .then(r => { if (alive) { setItems(r.items || []); setCounts(r.counts || {}) } })
+      .catch(() => {})
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
+  }, [])
+
+  const filtered = filter === 'ALL' ? items : items.filter(i => i.kind === filter)
+  const total = items.length
+
+  return (
+    <section className="glass rounded-2xl p-5">
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <div>
+          <h2 className="text-white font-black text-lg">📌 My tasks</h2>
+          <p className="text-white/40 text-xs">Votes you need to cast, drafts to finish, deferred items to decide on.</p>
+        </div>
+        <span className="text-white/50 text-xs font-bold">{total} task{total === 1 ? '' : 's'}</span>
+      </div>
+
+      {loading ? (
+        <p className="text-white/40 text-sm italic">Loading…</p>
+      ) : total === 0 ? (
+        <p className="text-white/40 text-sm italic">Nothing waiting on you — enjoy. 🌿</p>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-1.5 mb-3 text-[11px]">
+            <button onClick={() => setFilter('ALL')}
+              className={`px-2.5 py-1 rounded-full border ${filter === 'ALL'
+                ? 'bg-white/15 border-white/40 text-white font-bold'
+                : 'border-white/10 text-white/60 hover:bg-white/5'}`}>
+              All ({total})
+            </button>
+            {Object.keys(KIND_META).map(k => {
+              const n = counts[k] || 0
+              if (n === 0) return null
+              const meta = KIND_META[k]
+              return (
+                <button key={k} onClick={() => setFilter(k)}
+                  className={`px-2.5 py-1 rounded-full border ${filter === k
+                    ? `${meta.color} font-bold`
+                    : 'border-white/10 text-white/60 hover:bg-white/5'}`}>
+                  {meta.icon} {meta.label} ({n})
+                </button>
+              )
+            })}
+          </div>
+          <ul className="space-y-1.5">
+            {filtered.map(t => {
+              const meta = KIND_META[t.kind] || { label: t.kind, icon: '•', color: 'bg-white/5 text-white/60 border-white/10' }
+              return (
+                <li key={`${t.kind}:${t.entity_id}`}>
+                  <a href={t.href}
+                    className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/3 px-3 py-2 hover:bg-white/8 transition">
+                    <span className="text-lg">{meta.icon}</span>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-white text-sm font-bold truncate">{t.title}</p>
+                      <p className="text-white/50 text-[11px] truncate">{t.sub}</p>
+                    </div>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border whitespace-nowrap ${meta.color}`}>
+                      {t.action}
+                    </span>
+                  </a>
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      )}
+    </section>
   )
 }
