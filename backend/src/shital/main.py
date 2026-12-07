@@ -3245,6 +3245,11 @@ async def _patch_schema() -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_election_voters_token ON election_voters(token_hash)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_election_voters_email ON election_voters(election_id, LOWER(email))",
         "CREATE INDEX IF NOT EXISTS idx_election_voters_election ON election_voters(election_id)",
+        # Split PIN delivery from link delivery (security: compromise of
+        # one inbox doesn't yield both factors). pin_sent_at tracks when
+        # the last PIN email was dispatched so voter re-requests can
+        # enforce a short cooldown instead of being spammable.
+        "ALTER TABLE election_voters ADD COLUMN IF NOT EXISTS pin_sent_at TIMESTAMPTZ",
 
         # election_votes needs to support BOTH flows:
         #   - admin cast via logged-in session → voter_user_id
