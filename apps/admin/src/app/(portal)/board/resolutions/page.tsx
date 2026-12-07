@@ -10,7 +10,7 @@ import { AnnouncementPanel } from '@/components/board/AnnouncementPanel'
 import { ConditionsPanel } from '@/components/board/ConditionsPanel'
 import { SignoffPanel } from '@/components/board/SignoffPanel'
 
-type ResStatus = 'DRAFT' | 'OPEN' | 'CLOSED' | 'ARCHIVED'
+type ResStatus = 'DRAFT' | 'OPEN' | 'PENDING_APPROVAL' | 'CLOSED' | 'ARCHIVED'
 type Category = 'OPERATIONAL' | 'OFFICER_ELECTION' | 'POLICY' | 'CONTRACT' | 'CONSTITUTIONAL'
 type DecisionType = 'BOARD_MEETING' | 'WRITTEN_RESOLUTION' | 'RETROSPECTIVE'
 type Choice = 'FOR' | 'AGAINST' | 'ABSTAIN'
@@ -1052,6 +1052,40 @@ export default function ResolutionsPage() {
                             {editing.outcome !== 'TIED' && (
                               <button onClick={closeVote} className="px-3 py-1.5 rounded-lg bg-saffron-gradient text-white text-sm font-bold">Close voting</button>
                             )}
+                          </div>
+                        )}
+                        {editing.status === 'PENDING_APPROVAL' && (
+                          <div className="rounded-xl border border-purple-400/40 bg-purple-400/10 p-4 mb-4 space-y-2">
+                            <p className="text-purple-200 font-bold text-sm">⏳ Awaiting Chair approval</p>
+                            <p className="text-white/70 text-xs">The tally is complete. The Chair (or SUPER_ADMIN) must approve before the result is announced.</p>
+                            <div className="flex flex-wrap gap-2">
+                              <button onClick={async () => {
+                                if (!editing || !confirm('Approve this result and announce it?')) return
+                                try {
+                                  await apiFetch(`/admin/board/resolutions/${editing.id}/approve-result`, { method: 'POST' })
+                                  await loadDetail(editing.id)
+                                } catch (e) { alert(e instanceof Error ? e.message : 'Approval failed') }
+                              }}
+                                className="px-3 py-1.5 rounded-lg bg-green-500/20 border border-green-400/40 text-green-300 text-sm font-bold hover:bg-green-500/30">
+                                ✓ Approve result
+                              </button>
+                              <button onClick={async () => {
+                                if (!editing) return
+                                const choice = window.prompt('Type "reopen" to resume voting, or "void" to reject the outcome:', 'reopen')
+                                if (choice === null) return
+                                const reopen = choice.toLowerCase().trim() === 'reopen'
+                                const reason = window.prompt('Reason for rejection (audit trail):', '') || ''
+                                try {
+                                  await apiFetch(`/admin/board/resolutions/${editing.id}/reject-result`, {
+                                    method: 'POST', body: JSON.stringify({ reason, reopen }),
+                                  })
+                                  await loadDetail(editing.id)
+                                } catch (e) { alert(e instanceof Error ? e.message : 'Rejection failed') }
+                              }}
+                                className="px-3 py-1.5 rounded-lg border border-red-400/40 text-red-300 text-sm font-bold hover:bg-red-500/10">
+                                Reject / Re-open
+                              </button>
+                            </div>
                           </div>
                         )}
 

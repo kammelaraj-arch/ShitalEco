@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { apiFetch } from '@/lib/api'
 
-type ElectionStatus = 'DRAFT' | 'OPEN' | 'VOTING' | 'CLOSED' | 'DEFERRED' | 'CANCELLED' | 'VOID'
+type ElectionStatus = 'DRAFT' | 'OPEN' | 'VOTING' | 'PENDING_APPROVAL' | 'CLOSED' | 'DEFERRED' | 'CANCELLED' | 'VOID'
 type MajorityRule = 'SIMPLE' | 'TWO_THIRDS' | 'ABSOLUTE'
 
 interface CharityRole {
@@ -411,6 +411,29 @@ export default function BoardElectionsPage() {
     } catch (e) { setError(e instanceof Error ? e.message : 'Cancel failed') }
   }
 
+  async function approveResult() {
+    if (!picked) return
+    if (!confirm('Approve this result and announce it? This is the formal Chair sign-off — the outcome becomes final and is published to voters.')) return
+    try {
+      await apiFetch(`/admin/board/elections/${picked}/approve-result`, { method: 'POST' })
+      await openDetail(picked); await reload()
+    } catch (e) { setError(e instanceof Error ? e.message : 'Approval failed') }
+  }
+
+  async function rejectResult() {
+    if (!picked) return
+    const choice = window.prompt('Reject the result. Type "reopen" to resume voting (votes kept), or "void" to mark the election void. Then enter a reason on the next prompt.', 'reopen')
+    if (choice === null) return
+    const reopen = choice.toLowerCase().trim() === 'reopen'
+    const reason = window.prompt('Reason for rejection (audit trail):', '') || ''
+    try {
+      await apiFetch(`/admin/board/elections/${picked}/reject-result`, {
+        method: 'POST', body: JSON.stringify({ reason, reopen }),
+      })
+      await openDetail(picked); await reload()
+    } catch (e) { setError(e instanceof Error ? e.message : 'Rejection failed') }
+  }
+
   async function reopenDeferred() {
     if (!picked) return
     if (!confirm('Move this deferred election back to DRAFT so candidates / voters can be updated and voting re-opened?')) return
@@ -533,22 +556,24 @@ export default function BoardElectionsPage() {
   }
 
   const statusPill = (s: string) =>
-    s === 'DRAFT'     ? 'bg-slate-500/20 text-slate-300 border-slate-500/30' :
+    s === 'DRAFT'            ? 'bg-slate-500/20 text-slate-300 border-slate-500/30' :
     s === 'OPEN' || s === 'VOTING' ? 'bg-amber-500/20 text-amber-300 border-amber-500/30' :
-    s === 'CLOSED'    ? 'bg-green-500/20 text-green-300 border-green-500/30' :
-    s === 'DEFERRED'  ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' :
-    s === 'CANCELLED' ? 'bg-zinc-500/20 text-zinc-300 border-zinc-500/30' :
-    s === 'VOID'      ? 'bg-red-500/20 text-red-300 border-red-500/30' :
-                        'bg-slate-500/20 text-slate-300 border-slate-500/30'
+    s === 'PENDING_APPROVAL' ? 'bg-purple-500/20 text-purple-300 border-purple-500/30' :
+    s === 'CLOSED'           ? 'bg-green-500/20 text-green-300 border-green-500/30' :
+    s === 'DEFERRED'         ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' :
+    s === 'CANCELLED'        ? 'bg-zinc-500/20 text-zinc-300 border-zinc-500/30' :
+    s === 'VOID'             ? 'bg-red-500/20 text-red-300 border-red-500/30' :
+                               'bg-slate-500/20 text-slate-300 border-slate-500/30'
 
   const statusLabel = (s: string) =>
-    s === 'DRAFT'     ? 'DRAFT (setup)' :
+    s === 'DRAFT'            ? 'DRAFT (setup)' :
     s === 'OPEN' || s === 'VOTING' ? 'VOTING OPEN' :
-    s === 'CLOSED'    ? 'CLOSED (result declared)' :
-    s === 'DEFERRED'  ? 'DEFERRED' :
-    s === 'CANCELLED' ? 'CANCELLED' :
-    s === 'VOID'      ? 'VOID (quorum/majority not met)' :
-                        s
+    s === 'PENDING_APPROVAL' ? '⏳ AWAITING CHAIR APPROVAL' :
+    s === 'CLOSED'           ? 'CLOSED (result declared)' :
+    s === 'DEFERRED'         ? 'DEFERRED' :
+    s === 'CANCELLED'        ? 'CANCELLED' :
+    s === 'VOID'             ? 'VOID (quorum/majority not met)' :
+                               s
 
   const majorityLabel = (m: string) =>
     m === 'TWO_THIRDS' ? 'Two-thirds majority' :
@@ -664,6 +689,16 @@ export default function BoardElectionsPage() {
                           className="text-xs text-indigo-300/80 hover:text-indigo-300 underline">Defer</button>
                         <button onClick={cancelElection}
                           className="text-xs text-zinc-400/80 hover:text-zinc-300 underline">Cancel</button>
+                      </>
+                    )}
+                    {detail.election.status === 'PENDING_APPROVAL' && (
+                      <>
+                        <button onClick={approveResult}
+                          className="text-xs px-3 py-1 rounded-lg bg-green-500/20 border border-green-400/40 text-green-300 font-bold hover:bg-green-500/30">
+                          ✓ Approve result (Chair sign-off)
+                        </button>
+                        <button onClick={rejectResult}
+                          className="text-xs text-red-400/80 hover:text-red-400 underline">Reject / Re-open</button>
                       </>
                     )}
                     {detail.election.status === 'DEFERRED' && (

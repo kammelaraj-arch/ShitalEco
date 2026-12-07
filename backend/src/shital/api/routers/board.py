@@ -1509,9 +1509,12 @@ async def close_resolution(
                 f"Quorum {total}/{eq} ({'met' if total >= eq else 'NOT MET'}). "
                 f"Outcome: {close_outcome}."
             )
+            # Tally + outcome computed, but we stage as
+            # PENDING_APPROVAL so the Chair can review before the
+            # outcome becomes final and voters are notified.
             await db.execute(text("""
                 UPDATE resolutions
-                SET status = 'CLOSED',
+                SET status = 'PENDING_APPROVAL',
                     closed_at = :now,
                     tally_for = :f, tally_against = :a, tally_abstain = :b,
                     quorum_at_close = :total, effective_quorum_at_close = :eq,
@@ -1524,7 +1527,7 @@ async def close_resolution(
                 "total": total, "eq": eq, "outcome": close_outcome,
                 "summary": summary, "id": resolution_id, "now": now,
             })
-            outcome_label = close_outcome
+            outcome_label = f"{close_outcome} (awaiting Chair approval)"
 
         await _audit(
             db, action="RESOLUTION_CLOSED", entity_type="resolutions",
@@ -1842,3 +1845,111 @@ async def deactivate_board_role(role_id: str, ctx: CurrentSpace) -> None:
         if not result.scalar():
             raise HTTPException(404, detail="board role not found")
         await db.commit()
+
+
+# ─── Chair approval gate for resolution results ──────────────────────────
+
+
+def _require_chair_or_super_r(ctx: CurrentSpace) -> None:
+    """Approval actions require a Chair-level role. CHAIR is the
+    primary; SUPER_ADMIN is the backstop."""
+    if ctx.role not in ("CHAIR", "SUPER_ADMIN"):
+        raise HTTPException(
+            403, detail="Only the Chair (or SUPER_ADMIN) can approve or reject the result")
+
+
+@router.post("/admin/board/resolutions/{resolution_id}/approve-result")
+async def approve_resolution_result(
+    resolution_id: str, ctx: CurrentSpace, request: Request,
+) -> dict[str, Any]:
+    """Chair approves — PENDING_APPROVAL → CLOSED and the outcome
+    becomes final. Audit entry records who approved."""
+    _require_chair_or_super_r(ctx)
+    from sqlalchemy import text
+
+    from shital.core.fabrics.database import SessionLocal
+
+    async with SessionLocal() as db:
+        res = (await db.execute(text(
+            "SELECT id, status FROM resolutions WHERE id::text = :id"
+        ), {"id": resolution_id})).mappings().one_or_none()
+        if not res:
+            raise HTTPException(404, detail="resolution not found")
+        if res["status"] != "PENDING_APPROVAL":
+            raise HTTPException(
+                409, detail=f"resolution is in {res['status']} — only PENDING_APPROVAL can be approved")
+        await db.execute(text("""
+            UPDATE resolutions
+               SET status = 'CLOSED', updated_at = NOW()
+             WHERE id::text = :id
+        """), {"id": resolution_id})
+        await _audit(
+            db, action="RESULT_APPROVED", entity_type="resolutions",
+            entity_id=resolution_id, actor_id=str(ctx.user_id),
+            actor_name=ctx.user_email,
+            metadata={"role": ctx.role},
+            ip=(request.client.host if request.client else ""),
+            ua=request.headers.get("user-agent", ""),
+        )
+        await db.commit()
+    return {"ok": True}
+
+
+class _RejectResolutionIn(BaseModel):
+    reason: str = ""
+    reopen: bool = False
+
+
+@router.post("/admin/board/resolutions/{resolution_id}/reject-result")
+async def reject_resolution_result(
+    resolution_id: str, body: _RejectResolutionIn,
+    ctx: CurrentSpace, request: Request,
+) -> dict[str, Any]:
+    """Chair rejects the outcome. `reopen=true` → back to OPEN (votes
+    kept, trustees can be prompted to re-cast). `reopen=false` → the
+    resolution stays archived but marked REJECTED via outcome."""
+    _require_chair_or_super_r(ctx)
+    from sqlalchemy import text
+
+    from shital.core.fabrics.database import SessionLocal
+
+    async with SessionLocal() as db:
+        res = (await db.execute(text(
+            "SELECT id, status FROM resolutions WHERE id::text = :id"
+        ), {"id": resolution_id})).mappings().one_or_none()
+        if not res:
+            raise HTTPException(404, detail="resolution not found")
+        if res["status"] != "PENDING_APPROVAL":
+            raise HTTPException(
+                409, detail=f"resolution is in {res['status']} — only PENDING_APPROVAL can be rejected")
+        if body.reopen:
+            await db.execute(text("""
+                UPDATE resolutions
+                   SET status = 'OPEN', closed_at = NULL,
+                       outcome = NULL,
+                       outcome_summary = COALESCE(NULLIF(:reason, ''), 'Reopened by Chair'),
+                       updated_at = NOW()
+                 WHERE id::text = :id
+            """), {"id": resolution_id, "reason": body.reason})
+            new_status = "OPEN"
+        else:
+            await db.execute(text("""
+                UPDATE resolutions
+                   SET status = 'CLOSED',
+                       outcome = 'REJECTED_BY_CHAIR',
+                       outcome_summary = COALESCE(NULLIF(:reason, ''), 'Rejected by Chair'),
+                       updated_at = NOW()
+                 WHERE id::text = :id
+            """), {"id": resolution_id, "reason": body.reason})
+            new_status = "CLOSED"
+        await _audit(
+            db, action="RESULT_REJECTED", entity_type="resolutions",
+            entity_id=resolution_id, actor_id=str(ctx.user_id),
+            actor_name=ctx.user_email,
+            metadata={"role": ctx.role, "new_status": new_status,
+                      "reason": body.reason, "reopen": body.reopen},
+            ip=(request.client.host if request.client else ""),
+            ua=request.headers.get("user-agent", ""),
+        )
+        await db.commit()
+    return {"ok": True, "status": new_status}

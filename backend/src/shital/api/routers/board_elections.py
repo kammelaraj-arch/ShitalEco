@@ -1071,9 +1071,13 @@ async def close_voting(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
             winners = [t for v, t in scored[:seats]]
             winner_id = winners[0]["cid"] if winners else None
 
+        # Tally is computed, winner identified — but we don't announce
+        # yet. Move to PENDING_APPROVAL so the Chair can review before
+        # the result becomes final (governance separation between
+        # tallying and declaring).
         await db.execute(text("""
             UPDATE elections
-               SET status = 'CLOSED', closed_at = NOW(),
+               SET status = 'PENDING_APPROVAL', closed_at = NOW(),
                    winner_candidate_id = CAST(:wid AS uuid),
                    updated_at = NOW()
              WHERE id = CAST(:id AS uuid)
@@ -1082,6 +1086,7 @@ async def close_voting(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
 
     return {
         "ok":      True,
+        "pending_chair_approval": True,
         "tied":    tied,
         "winner":  winner_id or "",
         "winners": [{"candidate_id": w["cid"], "nominee_name": w["nominee_name"]} for w in winners],
@@ -1089,6 +1094,101 @@ async def close_voting(eid: str, ctx: CurrentSpace) -> dict[str, Any]:
         "voters_cast":     voters_cast,
         "quorum_required": quorum,
     }
+
+
+def _require_chair_or_super(ctx: CurrentSpace) -> None:
+    """Approval actions require a Chair-level role. CHAIR is the
+    primary; SUPER_ADMIN is the backstop in case the Chair position
+    is vacant or offline at the moment of announcement."""
+    if ctx.role not in ("CHAIR", "SUPER_ADMIN"):
+        raise HTTPException(
+            403, detail="Only the Chair (or SUPER_ADMIN) can approve or reject the result")
+
+
+@router.post("/{eid}/approve-result")
+async def approve_election_result(
+    eid: str, ctx: CurrentSpace,
+) -> dict[str, Any]:
+    """Chair approves the computed result — status PENDING_APPROVAL
+    becomes CLOSED and the winner is announced to voters."""
+    _require_chair_or_super(ctx)
+    async with SessionLocal() as db:
+        er = (await db.execute(text(
+            "SELECT status FROM elections WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL"
+        ), {"id": eid})).mappings().first()
+        if not er:
+            raise HTTPException(404, "election not found")
+        if er["status"] != "PENDING_APPROVAL":
+            raise HTTPException(409,
+                f"election is in {er['status']} — only PENDING_APPROVAL can be approved")
+        await db.execute(text("""
+            UPDATE elections SET status = 'CLOSED', updated_at = NOW()
+             WHERE id = CAST(:id AS uuid)
+        """), {"id": eid})
+        import json as _json
+        await db.execute(text("""
+            INSERT INTO board_audit_log
+                (actor_name, action, entity_type, entity_id, metadata)
+            VALUES (:a, 'result_approved', 'election', CAST(:eid AS uuid),
+                    CAST(:md AS jsonb))
+        """), {"a": ctx.user_email or "", "eid": eid,
+               "md": _json.dumps({"role": ctx.role})})
+        await db.commit()
+    return {"ok": True}
+
+
+class _RejectIn(BaseModel):
+    reason: str = ""
+    reopen: bool = False  # true → back to OPEN; false → VOID
+
+
+@router.post("/{eid}/reject-result")
+async def reject_election_result(
+    eid: str, body: _RejectIn, ctx: CurrentSpace,
+) -> dict[str, Any]:
+    """Chair rejects the computed result. If `reopen` is true the
+    election goes back to OPEN (voting resumes, previous votes kept).
+    Otherwise it is voided."""
+    _require_chair_or_super(ctx)
+    async with SessionLocal() as db:
+        er = (await db.execute(text(
+            "SELECT status FROM elections WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL"
+        ), {"id": eid})).mappings().first()
+        if not er:
+            raise HTTPException(404, "election not found")
+        if er["status"] != "PENDING_APPROVAL":
+            raise HTTPException(409,
+                f"election is in {er['status']} — only PENDING_APPROVAL can be rejected")
+        if body.reopen:
+            await db.execute(text("""
+                UPDATE elections
+                   SET status = 'OPEN', closed_at = NULL,
+                       winner_candidate_id = NULL,
+                       updated_at = NOW()
+                 WHERE id = CAST(:id AS uuid)
+            """), {"id": eid})
+            new_status = "OPEN"
+        else:
+            await db.execute(text("""
+                UPDATE elections
+                   SET status = 'VOID',
+                       winner_candidate_id = NULL,
+                       void_reason = :vr,
+                       updated_at = NOW()
+                 WHERE id = CAST(:id AS uuid)
+            """), {"id": eid, "vr": (body.reason or "rejected by Chair")[:500]})
+            new_status = "VOID"
+        import json as _json
+        await db.execute(text("""
+            INSERT INTO board_audit_log
+                (actor_name, action, entity_type, entity_id, metadata)
+            VALUES (:a, 'result_rejected', 'election', CAST(:eid AS uuid),
+                    CAST(:md AS jsonb))
+        """), {"a": ctx.user_email or "", "eid": eid,
+               "md": _json.dumps({"role": ctx.role, "new_status": new_status,
+                                  "reason": body.reason, "reopen": body.reopen})})
+        await db.commit()
+    return {"ok": True, "status": new_status}
 
 
 @router.post("/{eid}/defer")
