@@ -3050,6 +3050,18 @@ async def _patch_schema() -> None:
         )""",
         "CREATE INDEX IF NOT EXISTS idx_rvtok_token ON resolution_vote_tokens(token)",
         "CREATE INDEX IF NOT EXISTS idx_rvtok_res   ON resolution_vote_tokens(resolution_id)",
+        # Allow non-trustee voters on a resolution (external observers,
+        # auditors, nominated members). Trustee_id becomes nullable; when
+        # null the voter is identified by external_full_name + external_email.
+        "ALTER TABLE resolution_vote_tokens ALTER COLUMN trustee_id DROP NOT NULL",
+        "ALTER TABLE resolution_vote_tokens ADD COLUMN IF NOT EXISTS external_full_name VARCHAR(200) NOT NULL DEFAULT ''",
+        "ALTER TABLE resolution_vote_tokens ADD COLUMN IF NOT EXISTS external_email     VARCHAR(255) NOT NULL DEFAULT ''",
+        "ALTER TABLE resolution_vote_tokens ADD COLUMN IF NOT EXISTS voter_kind         VARCHAR(20)  NOT NULL DEFAULT 'TRUSTEE'",
+        "ALTER TABLE resolution_vote_tokens ADD COLUMN IF NOT EXISTS source_ref         VARCHAR(80)  NOT NULL DEFAULT ''",
+        # Partial unique index on (resolution_id, lower(external_email))
+        # when it's an external voter — prevents the same external email
+        # being on the roster twice.
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_rvtok_external_email ON resolution_vote_tokens(resolution_id, LOWER(external_email)) WHERE trustee_id IS NULL AND external_email <> ''",
         # Singleton row keyed on a constant scope value — the charity has one
         # set of rules. Stored as a row (not env vars) so admins can edit
         # from UI without redeploying.

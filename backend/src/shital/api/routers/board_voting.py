@@ -855,3 +855,269 @@ async def get_resolution_audit_log(
             d["created_at"] = d["created_at"].isoformat()
         items.append(d)
     return {"items": items}
+
+
+# ─── Resolution voter roster — elections-style parity ────────────────────
+# Expose voter-roster CRUD on resolutions so admins can pre-populate
+# the roster on DRAFT, add external observers/auditors, and resend to
+# specific voters. Mirrors board_elections.py's voter endpoints.
+
+
+
+class _ResVoterIn(BaseModel):
+    full_name:  str = ""
+    email:      str = ""
+    voter_kind: str = "EXTERNAL"
+    source_ref: str = ""
+    trustee_id: str | None = None
+
+
+@router.get("/admin/board/resolutions/{resolution_id}/voters-full")
+async def list_resolution_voters_full(
+    resolution_id: str, ctx: CurrentSpace,
+) -> dict[str, Any]:
+    """Full roster — active trustees joined with their token/vote
+    status, PLUS any external voters added to this resolution.
+    Shown on the Context tab so the operator can build the roster
+    before publishing."""
+    _require_admin(ctx)
+    if not _looks_uuid(resolution_id):
+        raise HTTPException(400, detail="resolution_id must be UUID")
+
+    from sqlalchemy import text
+
+    from shital.core.fabrics.database import SessionLocal
+
+    async with SessionLocal() as db:
+        res = (await db.execute(text(
+            "SELECT id, status FROM resolutions WHERE id::text = :id"
+        ), {"id": resolution_id})).mappings().one_or_none()
+        if not res:
+            raise HTTPException(404, detail="Resolution not found")
+
+        # Active trustees + their token/vote status
+        trustee_rows = (await db.execute(text("""
+            SELECT 'TRUSTEE' AS voter_kind,
+                   t.id::text    AS trustee_id,
+                   NULL::uuid    AS token_id,
+                   t.full_name,
+                   t.email,
+                   t.role,
+                   tok.id::text  AS has_token_id,
+                   tok.sent_at,
+                   tok.last_used_at,
+                   tok.used_count,
+                   v.choice,
+                   v.voted_at
+              FROM trustees t
+         LEFT JOIN resolution_vote_tokens tok
+                 ON tok.resolution_id::text = :rid AND tok.trustee_id = t.id
+         LEFT JOIN resolution_votes v
+                 ON v.resolution_id::text   = :rid AND v.trustee_id   = t.id
+             WHERE t.is_active = true
+             ORDER BY t.role, t.full_name
+        """), {"rid": resolution_id})).mappings().all()
+
+        # External voters (trustee_id is NULL)
+        external_rows = (await db.execute(text("""
+            SELECT tok.voter_kind,
+                   NULL::text AS trustee_id,
+                   tok.id::text AS token_id,
+                   tok.external_full_name AS full_name,
+                   tok.external_email     AS email,
+                   ''                     AS role,
+                   tok.id::text           AS has_token_id,
+                   tok.sent_at,
+                   tok.last_used_at,
+                   tok.used_count,
+                   NULL::varchar  AS choice,
+                   NULL::timestamptz AS voted_at
+              FROM resolution_vote_tokens tok
+             WHERE tok.resolution_id::text = :rid
+               AND tok.trustee_id IS NULL
+             ORDER BY tok.sent_at ASC
+        """), {"rid": resolution_id})).mappings().all()
+
+    items = []
+    for r in list(trustee_rows) + list(external_rows):
+        d = dict(r)
+        for k in ("sent_at", "last_used_at", "voted_at"):
+            if d.get(k) and hasattr(d[k], "isoformat"):
+                d[k] = d[k].isoformat()
+        d["has_token"] = bool(d.get("has_token_id"))
+        items.append(d)
+    return {"items": items, "resolution_status": res["status"]}
+
+
+@router.post("/admin/board/resolutions/{resolution_id}/voters-add")
+async def add_resolution_voter(
+    resolution_id: str, body: _ResVoterIn,
+    ctx: CurrentSpace,
+) -> dict[str, Any]:
+    """Add one voter to the roster. If `trustee_id` is set we add the
+    trustee as a regular voter (same effect as /send-vote-invites for
+    that one trustee). If `email` is set without trustee_id, add an
+    external voter row."""
+    _require_admin(ctx)
+    if not _looks_uuid(resolution_id):
+        raise HTTPException(400, detail="resolution_id must be UUID")
+
+    from sqlalchemy import text
+
+    from shital.core.fabrics.database import SessionLocal
+
+    now = datetime.now(UTC)
+    async with SessionLocal() as db:
+        res = (await db.execute(text(
+            "SELECT id, status FROM resolutions WHERE id::text = :id"
+        ), {"id": resolution_id})).mappings().one_or_none()
+        if not res:
+            raise HTTPException(404, detail="Resolution not found")
+        if res["status"] not in ("DRAFT", "OPEN"):
+            raise HTTPException(409, detail=f"resolution is {res['status']} — can't add voters")
+
+        if body.trustee_id:
+            if not _looks_uuid(body.trustee_id):
+                raise HTTPException(400, detail="trustee_id must be UUID")
+            # Idempotent — don't rotate an existing token
+            existing = (await db.execute(text("""
+                SELECT id FROM resolution_vote_tokens
+                 WHERE resolution_id::text = :rid AND trustee_id::text = :tid
+            """), {"rid": resolution_id, "tid": body.trustee_id})).mappings().one_or_none()
+            if existing:
+                await db.commit()
+                return {"ok": True, "skipped": True}
+            new_token = secrets.token_urlsafe(40)
+            await db.execute(text("""
+                INSERT INTO resolution_vote_tokens
+                    (id, token, resolution_id, trustee_id, sent_via, sent_at, voter_kind, source_ref)
+                VALUES (:id, :tok, :rid, :tid, 'EMAIL', :now, 'TRUSTEE', :src)
+            """), {
+                "id": str(uuid.uuid4()), "tok": new_token,
+                "rid": resolution_id, "tid": body.trustee_id, "now": now,
+                "src": (body.source_ref or "")[:80],
+            })
+            await db.commit()
+            return {"ok": True}
+
+        # External voter
+        em = (body.email or "").strip().lower()
+        nm = (body.full_name or "").strip()
+        if not em or "@" not in em:
+            raise HTTPException(400, detail="email required for external voter")
+        existing = (await db.execute(text("""
+            SELECT id FROM resolution_vote_tokens
+             WHERE resolution_id::text = :rid
+               AND trustee_id IS NULL
+               AND LOWER(external_email) = :em
+        """), {"rid": resolution_id, "em": em})).mappings().one_or_none()
+        if existing:
+            await db.commit()
+            return {"ok": True, "skipped": True}
+        new_token = secrets.token_urlsafe(40)
+        await db.execute(text("""
+            INSERT INTO resolution_vote_tokens
+                (id, token, resolution_id, trustee_id,
+                 external_full_name, external_email, voter_kind, source_ref,
+                 sent_via, sent_at)
+            VALUES (:id, :tok, :rid, NULL,
+                    :nm, :em, :vk, :src,
+                    'EMAIL', :now)
+        """), {
+            "id": str(uuid.uuid4()), "tok": new_token,
+            "rid": resolution_id,
+            "nm": nm[:200], "em": em[:255],
+            "vk": (body.voter_kind or "EXTERNAL").upper()[:20],
+            "src": (body.source_ref or "")[:80],
+            "now": now,
+        })
+        await db.commit()
+    return {"ok": True}
+
+
+@router.post("/admin/board/resolutions/{resolution_id}/voters/import-trustees")
+async def import_resolution_trustees(
+    resolution_id: str, ctx: CurrentSpace,
+) -> dict[str, Any]:
+    """Add every active trustee to the roster. Idempotent — existing
+    (resolution, trustee) rows are preserved, their tokens unchanged."""
+    _require_admin(ctx)
+    if not _looks_uuid(resolution_id):
+        raise HTTPException(400, detail="resolution_id must be UUID")
+
+    from sqlalchemy import text
+
+    from shital.core.fabrics.database import SessionLocal
+
+    now = datetime.now(UTC)
+    added = 0
+    skipped = 0
+    async with SessionLocal() as db:
+        res = (await db.execute(text(
+            "SELECT id, status FROM resolutions WHERE id::text = :id"
+        ), {"id": resolution_id})).mappings().one_or_none()
+        if not res:
+            raise HTTPException(404, detail="Resolution not found")
+        if res["status"] not in ("DRAFT", "OPEN"):
+            raise HTTPException(409, detail=f"resolution is {res['status']} — can't import voters")
+        trustees = (await db.execute(text("""
+            SELECT id, full_name, email FROM trustees
+             WHERE is_active = true AND COALESCE(email, '') <> ''
+             ORDER BY full_name
+        """))).mappings().all()
+        for t in trustees:
+            existing = (await db.execute(text("""
+                SELECT id FROM resolution_vote_tokens
+                 WHERE resolution_id::text = :rid AND trustee_id = :tid
+            """), {"rid": resolution_id, "tid": str(t["id"])})).mappings().one_or_none()
+            if existing:
+                skipped += 1
+                continue
+            await db.execute(text("""
+                INSERT INTO resolution_vote_tokens
+                    (id, token, resolution_id, trustee_id, sent_via, sent_at, voter_kind)
+                VALUES (:id, :tok, :rid, :tid, 'EMAIL', :now, 'TRUSTEE')
+            """), {
+                "id": str(uuid.uuid4()),
+                "tok": secrets.token_urlsafe(40),
+                "rid": resolution_id, "tid": str(t["id"]),
+                "now": now,
+            })
+            added += 1
+        await db.commit()
+    return {"ok": True, "added": added, "skipped": skipped}
+
+
+@router.delete("/admin/board/resolutions/{resolution_id}/voters-remove/{token_id}", status_code=204)
+async def remove_resolution_voter(
+    resolution_id: str, token_id: str, ctx: CurrentSpace,
+) -> None:
+    """Remove a voter from the roster. Refuses if the voter has
+    already cast a vote (audit trail stays intact)."""
+    _require_admin(ctx)
+    if not _looks_uuid(resolution_id) or not _looks_uuid(token_id):
+        raise HTTPException(400, detail="IDs must be UUIDs")
+    from sqlalchemy import text
+
+    from shital.core.fabrics.database import SessionLocal
+
+    async with SessionLocal() as db:
+        row = (await db.execute(text("""
+            SELECT tok.id, tok.trustee_id, tok.external_email,
+                   EXISTS (
+                     SELECT 1 FROM resolution_votes v
+                      WHERE v.resolution_id::text = :rid
+                        AND v.trustee_id = tok.trustee_id
+                   ) AS already_voted
+              FROM resolution_vote_tokens tok
+             WHERE tok.id::text = :tid
+               AND tok.resolution_id::text = :rid
+        """), {"rid": resolution_id, "tid": token_id})).mappings().one_or_none()
+        if not row:
+            raise HTTPException(404, "voter not found")
+        if row["already_voted"]:
+            raise HTTPException(409, "cannot remove — voter has already cast a vote")
+        await db.execute(text(
+            "DELETE FROM resolution_vote_tokens WHERE id::text = :tid"
+        ), {"tid": token_id})
+        await db.commit()

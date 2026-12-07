@@ -774,6 +774,19 @@ export default function ResolutionsPage() {
                       </div>
                     )}
 
+                    {/* Voter roster on the Context step so admins can
+                        pre-populate the roster before publishing. Full
+                        elections-style UX: Import trustees · Add from
+                        register · By name & email · Resend / Remove. */}
+                    {editing?.id ? (
+                      <ResolutionVoterRosterFull resolutionId={editing.id} status={editing.status} />
+                    ) : (
+                      <div className="rounded-2xl border border-white/10 bg-white/3 p-4 text-xs text-white/40">
+                        <p className="text-white/70 text-xs uppercase tracking-widest font-bold mb-1">🗳️ Voter roster</p>
+                        Save as draft first — then build the roster.
+                      </div>
+                    )}
+
                     {/* AI draft */}
                     <div className="rounded-2xl border border-violet-500/30 bg-violet-500/5 p-4">
                       <div className="flex items-center gap-2 mb-2">
@@ -1822,6 +1835,336 @@ function ResolutionAuditLog({ resolutionId }: { resolutionId: string }) {
               ))}
             </ul>
           )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+
+// ─── Full voter roster with external voters (elections-style UX) ──────────
+
+interface FullVoter {
+  voter_kind: string
+  trustee_id: string | null
+  token_id: string | null
+  full_name: string
+  email: string
+  role: string
+  has_token: boolean
+  sent_at: string | null
+  last_used_at: string | null
+  used_count: number
+  choice: string | null
+  voted_at: string | null
+}
+
+interface PickerPerson {
+  id: string; full_name: string; email: string; role: string; kind: string
+}
+
+function ResolutionVoterRosterFull({
+  resolutionId, status,
+}: { resolutionId: string; status: string }) {
+  const [voters, setVoters] = useState<FullVoter[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  const [showPicker, setShowPicker] = useState(false)
+  const [pq, setPq] = useState('')
+  const [pkind, setPkind] = useState<'all' | 'trustees' | 'staff' | 'employees' | 'volunteers'>('all')
+  const [presults, setPresults] = useState<PickerPerson[]>([])
+  const [pbusy, setPbusy] = useState(false)
+
+  const [showFree, setShowFree] = useState(false)
+  const [freeForm, setFreeForm] = useState({ full_name: '', email: '', voter_kind: 'EXTERNAL' })
+
+  const [sendingInvites, setSendingInvites] = useState(false)
+  const [busyId, setBusyId] = useState<string>('')
+
+  const reload = useCallback(async () => {
+    setLoading(true); setError('')
+    try {
+      const r = await apiFetch<{ items: FullVoter[] }>(
+        `/admin/board/resolutions/${resolutionId}/voters-full`,
+      )
+      setVoters(r.items || [])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to load roster')
+    } finally { setLoading(false) }
+  }, [resolutionId])
+
+  useEffect(() => { void reload() }, [reload])
+
+  const runPickerSearch = useCallback(async () => {
+    if (!showPicker) return
+    setPbusy(true)
+    try {
+      const qs = new URLSearchParams({ kind: pkind, limit: '30' })
+      if (pq.trim()) qs.set('q', pq.trim())
+      const r = await apiFetch<{ items: PickerPerson[] }>(`/admin/board/elections/people-picker?${qs}`)
+      setPresults(r.items || [])
+    } catch (e) { setError(e instanceof Error ? e.message : 'Search failed') }
+    finally { setPbusy(false) }
+  }, [showPicker, pq, pkind])
+
+  useEffect(() => {
+    if (!showPicker) return
+    const t = setTimeout(() => { void runPickerSearch() }, 250)
+    return () => clearTimeout(t)
+  }, [showPicker, pq, pkind, runPickerSearch])
+
+  async function importTrustees() {
+    if (!confirm('Add every active trustee (with an email on file) to this resolution\'s voter roster?')) return
+    try {
+      const r = await apiFetch<{ added: number; skipped: number }>(
+        `/admin/board/resolutions/${resolutionId}/voters/import-trustees`,
+        { method: 'POST' },
+      )
+      await reload()
+      alert(`${r.added} added, ${r.skipped} skipped (already on roster).`)
+    } catch (e) { setError(e instanceof Error ? e.message : 'Import failed') }
+  }
+
+  async function addFromPicker(p: PickerPerson) {
+    if (p.kind === 'trustee') {
+      try {
+        await apiFetch(`/admin/board/resolutions/${resolutionId}/voters-add`, {
+          method: 'POST', body: JSON.stringify({ trustee_id: p.id, source_ref: `trustee:${p.id}` }),
+        })
+        await reload()
+      } catch (e) { setError(e instanceof Error ? e.message : 'Add failed') }
+    } else {
+      if (!p.email) { setError(`${p.full_name} has no email on file`); return }
+      try {
+        await apiFetch(`/admin/board/resolutions/${resolutionId}/voters-add`, {
+          method: 'POST',
+          body: JSON.stringify({
+            full_name: p.full_name, email: p.email,
+            voter_kind: p.kind.toUpperCase(),
+            source_ref: `${p.kind}:${p.id}`,
+          }),
+        })
+        await reload()
+      } catch (e) { setError(e instanceof Error ? e.message : 'Add failed') }
+    }
+  }
+
+  async function addFreeText() {
+    if (!freeForm.full_name.trim() || !freeForm.email.trim()) {
+      setError('Name and email required'); return
+    }
+    try {
+      await apiFetch(`/admin/board/resolutions/${resolutionId}/voters-add`, {
+        method: 'POST', body: JSON.stringify(freeForm),
+      })
+      setShowFree(false)
+      setFreeForm({ full_name: '', email: '', voter_kind: 'EXTERNAL' })
+      await reload()
+    } catch (e) { setError(e instanceof Error ? e.message : 'Add failed') }
+  }
+
+  async function removeVoter(tokenId: string | null) {
+    if (!tokenId) return
+    if (!confirm('Remove this voter from the roster?')) return
+    try {
+      await apiFetch(`/admin/board/resolutions/${resolutionId}/voters-remove/${tokenId}`, { method: 'DELETE' })
+      await reload()
+    } catch (e) { setError(e instanceof Error ? e.message : 'Remove failed') }
+  }
+
+  async function resend(trusteeId: string | null) {
+    if (!trusteeId) return
+    setBusyId(trusteeId)
+    try {
+      await apiFetch(`/admin/board/resolutions/${resolutionId}/voters/${trusteeId}/resend`, { method: 'POST' })
+      await reload()
+    } catch (e) { setError(e instanceof Error ? e.message : 'Resend failed') }
+    finally { setBusyId('') }
+  }
+
+  async function sendAll() {
+    if (!confirm('Send ballot links to every active trustee on this resolution?')) return
+    setSendingInvites(true)
+    try {
+      await apiFetch(`/admin/board/resolutions/${resolutionId}/send-vote-invites`, { method: 'POST' })
+      await reload()
+    } catch (e) { setError(e instanceof Error ? e.message : 'Send failed') }
+    finally { setSendingInvites(false) }
+  }
+
+  const voted   = voters.filter(v => v.choice).length
+  const sent    = voters.filter(v => v.has_token && !v.choice).length
+  const pending = voters.filter(v => !v.has_token).length
+  const canEdit = status === 'DRAFT' || status === 'OPEN'
+
+  return (
+    <div className="rounded-2xl border border-white/10 bg-white/3 p-4 space-y-3">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-white/70 text-xs uppercase tracking-widest font-bold">🗳️ Voter roster & email ballots</p>
+          <p className="text-white/40 text-[11px] mt-0.5">
+            Voters receive a unique link + PIN by email. Default = all active trustees.
+          </p>
+        </div>
+        {canEdit && (
+          <div className="flex gap-2 flex-wrap justify-end">
+            <button onClick={importTrustees}
+              className="text-xs px-3 py-1 rounded-lg bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 font-bold hover:bg-indigo-500/30">
+              ⬇ Import active trustees
+            </button>
+            <button onClick={() => { setShowPicker(true); setPq(''); setPresults([]) }}
+              className="text-xs px-3 py-1 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30">
+              🔍 Add from register
+            </button>
+            <button onClick={() => setShowFree(true)}
+              className="text-xs px-3 py-1 rounded-lg bg-white/5 border border-white/10 text-white/70 hover:bg-white/10">
+              + By name & email
+            </button>
+          </div>
+        )}
+      </div>
+
+      {error && <p className="text-red-300 text-xs">{error}</p>}
+
+      {loading ? (
+        <p className="text-white/40 text-sm italic">Loading…</p>
+      ) : voters.length === 0 ? (
+        <p className="text-white/40 text-sm italic">No voters yet — click Import active trustees above to pre-populate.</p>
+      ) : (
+        <>
+          <ul className="space-y-1">
+            {voters.map(v => {
+              const badge =
+                v.choice          ? { label: `✓ ${v.choice}`, cls: 'text-green-300 bg-green-500/15 border-green-500/30' } :
+                v.last_used_at    ? { label: 'Opened',        cls: 'text-saffron-300 bg-saffron-500/15 border-saffron-500/30' } :
+                v.has_token       ? { label: 'Sent',          cls: 'text-indigo-300 bg-indigo-500/15 border-indigo-500/30' } :
+                                    { label: 'Not sent',      cls: 'text-white/50 bg-white/5 border-white/10' }
+              return (
+                <li key={v.token_id || v.trustee_id || v.email} className="flex items-center gap-2 rounded-xl border border-white/5 bg-white/3 px-3 py-1.5 text-sm">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-white font-bold truncate">{v.full_name} <span className="text-white/40 font-normal">· {v.email || 'no email'}</span></p>
+                    <p className="text-[10px] text-white/40 uppercase tracking-wider">
+                      {v.voter_kind}{v.role ? ` · ${v.role}` : ''}
+                      {v.voted_at && <> · voted {new Date(v.voted_at).toLocaleString('en-GB')}</>}
+                      {!v.voted_at && v.sent_at && <> · sent {new Date(v.sent_at).toLocaleString('en-GB')}</>}
+                    </p>
+                  </div>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${badge.cls}`}>{badge.label}</span>
+                  {canEdit && v.trustee_id && !v.choice && (
+                    <button onClick={() => resend(v.trustee_id!)}
+                      disabled={busyId === v.trustee_id}
+                      className="text-[11px] text-indigo-300 hover:text-indigo-200 underline disabled:opacity-40">
+                      {busyId === v.trustee_id ? '…' : 'Resend'}
+                    </button>
+                  )}
+                  {canEdit && !v.choice && (
+                    <button onClick={() => removeVoter(v.token_id)}
+                      className="text-[11px] text-red-400/70 hover:text-red-400 underline">Remove</button>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+          <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-2">
+            <p className="text-white/50 text-[11px]">
+              {voted} voted · {sent} invited · {pending} not yet invited
+            </p>
+            {canEdit && status === 'OPEN' && (
+              <button onClick={sendAll} disabled={sendingInvites}
+                className="text-xs px-3 py-1 rounded-lg bg-green-500/20 border border-green-400/40 text-green-300 font-bold hover:bg-green-500/30 disabled:opacity-40">
+                {sendingInvites ? 'Sending…' : '📧 Send ballot links to all'}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* Picker modal */}
+      {showPicker && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[60]">
+          <div className="w-full max-w-xl rounded-2xl bg-slate-900 border border-white/10 p-5 space-y-3">
+            <div className="flex justify-between items-start">
+              <h2 className="text-white font-bold text-lg">🔍 Add voter from register</h2>
+              <button onClick={() => setShowPicker(false)} className="text-white/40 text-xl">×</button>
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {(['all', 'trustees', 'staff', 'employees', 'volunteers'] as const).map(k => (
+                <button key={k} onClick={() => setPkind(k)}
+                  className={`px-2 py-1 rounded-full border ${pkind === k ? 'bg-saffron-400/20 border-saffron-400/60 text-saffron-200 font-bold' : 'border-white/10 text-white/60 hover:bg-white/5'}`}>
+                  {k === 'all' ? 'Everyone' : k.charAt(0).toUpperCase() + k.slice(1)}
+                </button>
+              ))}
+            </div>
+            <input placeholder="Type a name or email…" autoFocus
+              value={pq} onChange={e => setPq(e.target.value)}
+              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+            <div className="max-h-[320px] overflow-y-auto rounded-lg border border-white/5">
+              {pbusy ? <p className="text-white/40 text-sm italic p-3">Searching…</p> :
+               presults.length === 0 ? <p className="text-white/40 text-sm italic p-3">
+                 {pq.trim() ? 'No matches' : 'Type to search'}
+               </p> : (
+                <ul className="divide-y divide-white/5">
+                  {presults.map(r => {
+                    const already = voters.some(v =>
+                      (v.email || '').toLowerCase() === r.email.toLowerCase() ||
+                      (r.kind === 'trustee' && v.trustee_id === r.id))
+                    return (
+                      <li key={`${r.kind}:${r.id}`} className="flex items-center gap-2 p-2 hover:bg-white/5">
+                        <div className="flex-1 min-w-0">
+                          <p className="text-white text-sm font-bold">{r.full_name}</p>
+                          <p className="text-white/40 text-[11px]">
+                            <span className="uppercase text-saffron-300/80">{r.kind}</span>
+                            {r.role && <> · {r.role}</>}
+                            {r.email ? <> · {r.email}</> : <span className="text-red-300"> · no email</span>}
+                          </p>
+                        </div>
+                        <button onClick={() => void addFromPicker(r)}
+                          disabled={!r.email || already}
+                          className="text-xs px-3 py-1 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30 disabled:opacity-40">
+                          {already ? 'On roster' : 'Add'}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+            <button onClick={() => setShowPicker(false)} className="w-full text-sm text-white/60 py-1 hover:text-white">Done</button>
+          </div>
+        </div>
+      )}
+
+      {/* Free-text modal */}
+      {showFree && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[60]">
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-white/10 p-5 space-y-3">
+            <h2 className="text-white font-bold text-lg">Add voter by name & email</h2>
+            <p className="text-white/50 text-xs">For externals not in any register (observer, auditor, nominated member).</p>
+            <input placeholder="Full name" autoFocus
+              value={freeForm.full_name}
+              onChange={e => setFreeForm(p => ({ ...p, full_name: e.target.value }))}
+              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+            <input placeholder="Email" type="email"
+              value={freeForm.email}
+              onChange={e => setFreeForm(p => ({ ...p, email: e.target.value }))}
+              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white" />
+            <select value={freeForm.voter_kind}
+              onChange={e => setFreeForm(p => ({ ...p, voter_kind: e.target.value }))}
+              className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm text-white">
+              <option value="EXTERNAL">External</option>
+              <option value="MEMBER">Member</option>
+              <option value="OBSERVER">Observer</option>
+              <option value="AUDITOR">Auditor</option>
+            </select>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setShowFree(false)} className="text-sm text-white/60 px-3 py-1 hover:text-white">Cancel</button>
+              <button onClick={addFreeText}
+                className="text-sm px-4 py-1 rounded-lg bg-saffron-500/20 border border-saffron-400/40 text-saffron-300 font-bold hover:bg-saffron-500/30">
+                Add voter
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
