@@ -10,7 +10,7 @@ import { AnnouncementPanel } from '@/components/board/AnnouncementPanel'
 import { ConditionsPanel } from '@/components/board/ConditionsPanel'
 import { SignoffPanel } from '@/components/board/SignoffPanel'
 
-type ResStatus = 'DRAFT' | 'OPEN' | 'CLOSED' | 'ARCHIVED'
+type ResStatus = 'DRAFT' | 'OPEN' | 'PENDING_APPROVAL' | 'CLOSED' | 'ARCHIVED'
 type Category = 'OPERATIONAL' | 'OFFICER_ELECTION' | 'POLICY' | 'CONTRACT' | 'CONSTITUTIONAL'
 type DecisionType = 'BOARD_MEETING' | 'WRITTEN_RESOLUTION' | 'RETROSPECTIVE'
 type Choice = 'FOR' | 'AGAINST' | 'ABSTAIN'
@@ -68,10 +68,11 @@ interface Attachment {
 }
 
 const STATUS_BADGE: Record<ResStatus, string> = {
-  DRAFT:    'bg-white/10 text-white/70 border-white/20',
-  OPEN:     'bg-blue-500/20 text-blue-400 border-blue-500/30',
-  CLOSED:   'bg-green-500/20 text-green-400 border-green-500/30',
-  ARCHIVED: 'bg-white/5 text-white/40 border-white/10',
+  DRAFT:             'bg-white/10 text-white/70 border-white/20',
+  OPEN:              'bg-blue-500/20 text-blue-400 border-blue-500/30',
+  PENDING_APPROVAL:  'bg-purple-500/20 text-purple-300 border-purple-500/30',
+  CLOSED:            'bg-green-500/20 text-green-400 border-green-500/30',
+  ARCHIVED:          'bg-white/5 text-white/40 border-white/10',
 }
 const OUTCOME_BADGE: Record<string, string> = {
   CARRIED:     'bg-green-500/20 text-green-400 border-green-500/30',
@@ -1014,7 +1015,7 @@ export default function ResolutionsPage() {
                       </div>
                     )}
 
-                    {editing && (editing.status === 'OPEN' || editing.status === 'CLOSED') && (
+                    {editing && (editing.status === 'OPEN' || editing.status === 'PENDING_APPROVAL' || editing.status === 'CLOSED') && (
                       <>
                         <div className="rounded-2xl border border-white/10 bg-white/3 p-4">
                           <p className="text-white/70 text-xs uppercase tracking-widest font-bold mb-2">
@@ -1052,6 +1053,40 @@ export default function ResolutionsPage() {
                             {editing.outcome !== 'TIED' && (
                               <button onClick={closeVote} className="px-3 py-1.5 rounded-lg bg-saffron-gradient text-white text-sm font-bold">Close voting</button>
                             )}
+                          </div>
+                        )}
+                        {editing.status === 'PENDING_APPROVAL' && (
+                          <div className="rounded-xl border border-purple-400/40 bg-purple-400/10 p-4 mb-4 space-y-2">
+                            <p className="text-purple-200 font-bold text-sm">⏳ Awaiting Chair approval</p>
+                            <p className="text-white/70 text-xs">The tally is complete. The Chair (or SUPER_ADMIN) must approve before the result is announced.</p>
+                            <div className="flex flex-wrap gap-2">
+                              <button onClick={async () => {
+                                if (!editing || !confirm('Approve this result and announce it?')) return
+                                try {
+                                  await apiFetch(`/admin/board/resolutions/${editing.id}/approve-result`, { method: 'POST' })
+                                  await loadDetail(editing.id)
+                                } catch (e) { alert(e instanceof Error ? e.message : 'Approval failed') }
+                              }}
+                                className="px-3 py-1.5 rounded-lg bg-green-500/20 border border-green-400/40 text-green-300 text-sm font-bold hover:bg-green-500/30">
+                                ✓ Approve result
+                              </button>
+                              <button onClick={async () => {
+                                if (!editing) return
+                                const choice = window.prompt('Type "reopen" to resume voting, or "void" to reject the outcome:', 'reopen')
+                                if (choice === null) return
+                                const reopen = choice.toLowerCase().trim() === 'reopen'
+                                const reason = window.prompt('Reason for rejection (audit trail):', '') || ''
+                                try {
+                                  await apiFetch(`/admin/board/resolutions/${editing.id}/reject-result`, {
+                                    method: 'POST', body: JSON.stringify({ reason, reopen }),
+                                  })
+                                  await loadDetail(editing.id)
+                                } catch (e) { alert(e instanceof Error ? e.message : 'Rejection failed') }
+                              }}
+                                className="px-3 py-1.5 rounded-lg border border-red-400/40 text-red-300 text-sm font-bold hover:bg-red-500/10">
+                                Reject / Re-open
+                              </button>
+                            </div>
                           </div>
                         )}
 
