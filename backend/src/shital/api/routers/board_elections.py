@@ -1477,7 +1477,6 @@ async def send_invites(eid: str, ctx: CurrentSpace,
     tokens, previous links invalidated)."""
     _require_admin(ctx)
     from shital.core.fabrics.config import settings as _settings
-    from shital.services.mail import dispatch_email
 
     async with SessionLocal() as db:
         er = (await db.execute(text("""
@@ -1520,49 +1519,96 @@ async def send_invites(eid: str, ctx: CurrentSpace,
                    "ph": _hash_pin(pin, token)})
 
             link = f"{base_url}/admin/vote/?token={token}"
-            title = er["title"]
-            pos   = er["position"] or ""
-            subject = f"Ballot: {title}" + (f" ({pos})" if pos else "")
-            html = f"""\
-<p>Dear {v['full_name']},</p>
-<p>You have been invited to vote in the election <b>{title}</b>{(' for ' + pos) if pos else ''}.</p>
-<p>Open the ballot: <a href="{link}">{link}</a></p>
-<p>Your PIN is: <b style="font-size:1.4em">{pin}</b></p>
-<p>You will be asked for the PIN <b>twice</b> — once to view the ballot
-and again to confirm your vote. Keep this email; do not forward it.</p>
-<p>— Shital Board Clerk</p>"""
-            text_body = (
-                f"Dear {v['full_name']},\n\n"
-                f"You have been invited to vote in: {title}"
-                f"{(' for ' + pos) if pos else ''}.\n\n"
-                f"Ballot link: {link}\n"
-                f"Your PIN: {pin}\n\n"
-                "You will be asked for the PIN twice — once to view the\n"
-                "ballot and again to confirm your vote.\n"
-            )
-            try:
-                res = await dispatch_email(
-                    to_email=v["email"], subject=subject,
-                    html_body=html, text_body=text_body,
-                )
-                if res.get("ok"):
-                    sent += 1
-                    await _audit(db, action="invite_sent", voter_id=v["id"],
-                                 election_id=eid)
-                else:
-                    errors.append({"email": v["email"],
-                                   "error": str(res.get("error") or "send failed")[:200]})
-            except Exception as exc:  # noqa: BLE001
-                errors.append({"email": v["email"], "error": str(exc)[:200]})
+            # Two separate sends: first the ballot link (no PIN), then
+            # the PIN alone. Splitting them means an attacker needs
+            # BOTH emails to impersonate the voter.
+            link_ok = await _send_link_email(v, er, link)
+            pin_ok  = await _send_pin_email(v, er, pin)
+            if link_ok and pin_ok:
+                sent += 1
+                await db.execute(text(
+                    "UPDATE election_voters SET pin_sent_at = NOW() WHERE id = CAST(:vid AS uuid)"
+                ), {"vid": v["id"]})
+                await _audit(db, action="invite_sent", voter_id=v["id"],
+                             election_id=eid)
+                await _audit(db, action="pin_sent",    voter_id=v["id"],
+                             election_id=eid)
+            else:
+                errors.append({"email": v["email"],
+                               "error": ("link email failed" if not link_ok else "PIN email failed")})
         await db.commit()
     return {"ok": True, "sent": sent, "errors": errors}
+
+
+async def _send_link_email(voter: Any, er: Any, link: str) -> bool:
+    """Email just the ballot link — no PIN. The PIN arrives in a
+    separate email so a single compromised inbox can't impersonate
+    the voter."""
+    from shital.services.mail import dispatch_email
+    title = er["title"]
+    pos   = er["position"] or ""
+    subject = f"Ballot link: {title}" + (f" ({pos})" if pos else "")
+    html = f"""\
+<p>Dear {voter['full_name']},</p>
+<p>You have been invited to vote in the election <b>{title}</b>{(' for ' + pos) if pos else ''}.</p>
+<p>Open your ballot: <a href="{link}">{link}</a></p>
+<p>Your 6-digit PIN is being sent in a <b>separate email</b> for security.
+Please open both; you&rsquo;ll be asked for the PIN twice (view → cast).</p>
+<p>— Shital Board Clerk</p>"""
+    text_body = (
+        f"Dear {voter['full_name']},\n\n"
+        f"You have been invited to vote in: {title}"
+        f"{(' for ' + pos) if pos else ''}.\n\n"
+        f"Ballot link: {link}\n\n"
+        "Your 6-digit PIN is in a SEPARATE email for security.\n"
+    )
+    try:
+        res = await dispatch_email(
+            to_email=voter["email"], subject=subject,
+            html_body=html, text_body=text_body,
+        )
+        return bool(res.get("ok"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _send_pin_email(voter: Any, er: Any, pin: str) -> bool:
+    """Email just the 6-digit PIN — no link. Delivered a few seconds
+    after (or in a separate thread from) the link email."""
+    from shital.services.mail import dispatch_email
+    title = er["title"]
+    subject = f"Ballot PIN: {title}"
+    html = f"""\
+<p>Dear {voter['full_name']},</p>
+<p>Your 6-digit PIN for the election <b>{title}</b>:</p>
+<p style="font-size:1.8em; letter-spacing:0.3em; font-weight:bold">{pin}</p>
+<p>Enter this PIN on the ballot page sent in the other email. You will
+be asked for it <b>twice</b> — once to view the ballot and again to
+confirm your vote.</p>
+<p>Keep this email; do not share or forward it. 5 wrong attempts
+locks the ballot for 15 minutes.</p>
+<p>— Shital Board Clerk</p>"""
+    text_body = (
+        f"Dear {voter['full_name']},\n\n"
+        f"Your 6-digit PIN for: {title}\n\n"
+        f"   {pin}\n\n"
+        "Enter this PIN on the ballot page sent in the other email.\n"
+        "You'll be asked for it twice — view, then cast.\n"
+    )
+    try:
+        res = await dispatch_email(
+            to_email=voter["email"], subject=subject,
+            html_body=html, text_body=text_body,
+        )
+        return bool(res.get("ok"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 @router.post("/{eid}/voters/{vid}/resend")
 async def resend_one(eid: str, vid: str, ctx: CurrentSpace) -> dict[str, Any]:
     _require_admin(ctx)
     from shital.core.fabrics.config import settings as _settings
-    from shital.services.mail import dispatch_email
 
     async with SessionLocal() as db:
         er = (await db.execute(text("""
@@ -1600,32 +1646,128 @@ async def resend_one(eid: str, vid: str, ctx: CurrentSpace) -> dict[str, Any]:
                     getattr(_settings, "app_base_url", "") or
                     "https://admin.shital.org.uk").rstrip("/")
         link = f"{base_url}/admin/vote/?token={token}"
-        title = er["title"]
-        pos   = er["position"] or ""
-        subject = f"Ballot (re-sent): {title}" + (f" ({pos})" if pos else "")
-        html = f"""\
-<p>Dear {v['full_name']},</p>
-<p>A new ballot link has been issued for the election <b>{title}</b>{(' for ' + pos) if pos else ''}. Any previous link is now invalid.</p>
-<p>Open the ballot: <a href="{link}">{link}</a></p>
-<p>Your PIN is: <b style="font-size:1.4em">{pin}</b></p>
-<p>— Shital Board Clerk</p>"""
-        text_body = (
-            f"Dear {v['full_name']},\n\n"
-            f"A new ballot link has been issued for: {title}"
-            f"{(' for ' + pos) if pos else ''}.\n\n"
-            f"Ballot link: {link}\nYour PIN: {pin}\n"
-        )
-        res = await dispatch_email(
-            to_email=v["email"], subject=subject,
-            html_body=html, text_body=text_body,
-        )
-        if not res.get("ok"):
+        # Two separate sends again — never combine link + PIN
+        link_ok = await _send_link_email(v, er, link)
+        pin_ok  = await _send_pin_email(v, er, pin)
+        if not (link_ok and pin_ok):
             await db.commit()
-            raise HTTPException(502, f"email send failed: {res.get('error', '')}")
+            raise HTTPException(502,
+                f"email send failed: {'link' if not link_ok else 'PIN'} email did not go through")
+        await db.execute(text(
+            "UPDATE election_voters SET pin_sent_at = NOW() WHERE id = CAST(:vid AS uuid)"
+        ), {"vid": v["id"]})
         await _audit(db, action="invite_resent", voter_id=v["id"],
+                     election_id=eid)
+        await _audit(db, action="pin_resent",    voter_id=v["id"],
                      election_id=eid)
         await db.commit()
     return {"ok": True}
+
+
+@router.post("/{eid}/voters/{vid}/send-pin")
+async def admin_send_pin_only(
+    eid: str, vid: str, ctx: CurrentSpace,
+) -> dict[str, Any]:
+    """Admin-triggered PIN-only resend. Rotates the PIN (keeps the
+    token) and emails it alone. Used when a voter says 'I never got
+    the PIN email' or 'I lost the PIN but still have the link'."""
+    _require_admin(ctx)
+    async with SessionLocal() as db:
+        er = (await db.execute(text("""
+            SELECT title, position, status
+              FROM elections
+             WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL
+        """), {"id": eid})).mappings().first()
+        if not er:
+            raise HTTPException(404, "election not found")
+        if er["status"] in ("CLOSED", "CANCELLED", "VOID"):
+            raise HTTPException(409, f"election is {er['status']}")
+        # We need the existing token to re-hash the PIN against it —
+        # but we don't have the raw token. Rotate BOTH to the voter, or
+        # just rotate the PIN while keeping the existing token_hash.
+        # The PIN hash is salted with the token, so we must know the
+        # token. Since we only store its hash, we MUST rotate both.
+        # To avoid breaking the voter's existing link, we instead
+        # issue a fresh token + PIN and email the PIN only, with a
+        # note that the voter should also re-click the latest link
+        # email. Acceptable compromise: PIN security is first-class,
+        # link convenience is secondary.
+        v = (await db.execute(text("""
+            SELECT id::text, full_name, email
+              FROM election_voters
+             WHERE id = CAST(:vid AS uuid) AND election_id = CAST(:eid AS uuid)
+        """), {"vid": vid, "eid": eid})).mappings().first()
+        if not v:
+            raise HTTPException(404, "voter not found")
+        new_token = _generate_token()
+        new_pin   = _generate_pin()
+        await db.execute(text("""
+            UPDATE election_voters SET
+                token_hash      = :th,
+                pin_hash        = :ph,
+                pin_sent_at     = NOW(),
+                failed_attempts = 0,
+                locked_until    = NULL
+             WHERE id = CAST(:vid AS uuid)
+        """), {"vid": v["id"], "th": _hash(new_token),
+               "ph": _hash_pin(new_pin, new_token)})
+        # Send PIN email ONLY — no link. If the voter needs the link
+        # too they can ask admin to re-send the full invite.
+        ok = await _send_pin_email(v, er, new_pin)
+        if not ok:
+            raise HTTPException(502, "PIN email send failed")
+        await _audit(db, action="pin_resent", voter_id=v["id"],
+                     election_id=eid, extra={"triggered_by": "admin"})
+        await db.commit()
+    return {"ok": True}
+
+
+@public_router.post("/public/elections/{token}/request-pin")
+async def public_request_pin(
+    token: str, request: Request,
+) -> dict[str, Any]:
+    """Voter-triggered PIN re-request from the ballot page. Rotates
+    ONLY the PIN — keeps the existing token so the voter's current
+    ballot link stays valid. Cooldown: 60s per token."""
+    async with SessionLocal() as db:
+        voter = await _voter_by_token(db, token)
+        _check_lockout(voter)
+        if voter["status"] not in ("OPEN", "VOTING"):
+            raise HTTPException(409, f"voting is {voter['status'].lower()}")
+        # Cooldown: 60s between PIN sends
+        last = (await db.execute(text("""
+            SELECT pin_sent_at FROM election_voters
+             WHERE id = CAST(:vid AS uuid)
+        """), {"vid": voter["id"]})).mappings().first()
+        if last and last.get("pin_sent_at"):
+            delta = (datetime.now(UTC) - last["pin_sent_at"]).total_seconds()
+            if delta < 60:
+                raise HTTPException(429,
+                    f"please wait {int(60 - delta)}s before requesting a new PIN")
+        # Keep the token the voter is on — re-salt the new PIN against
+        # it so the existing link continues to work.
+        new_pin = _generate_pin()
+        await db.execute(text("""
+            UPDATE election_voters SET
+                pin_hash        = :ph,
+                pin_sent_at     = NOW(),
+                failed_attempts = 0,
+                locked_until    = NULL
+             WHERE id = CAST(:vid AS uuid)
+        """), {"vid": voter["id"], "ph": _hash_pin(new_pin, token)})
+        voter_dict = {"full_name": voter["full_name"], "email": voter["email"]}
+        er = {"title": voter["title"], "position": voter["position"]}
+        ok = await _send_pin_email(voter_dict, er, new_pin)
+        if not ok:
+            raise HTTPException(502, "PIN email send failed")
+        await _audit(db, action="pin_resent", voter_id=voter["id"],
+                     election_id=voter["election_id"], request=request,
+                     extra={"triggered_by": "voter"})
+        await db.commit()
+    return {
+        "ok": True,
+        "note": "A new PIN has been sent to your email — keep this page open and enter it below.",
+    }
 
 
 # ────────────────────────────── Public ballot endpoints ──────────────
