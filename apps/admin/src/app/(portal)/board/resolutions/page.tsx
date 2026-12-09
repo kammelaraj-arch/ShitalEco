@@ -777,9 +777,13 @@ export default function ResolutionsPage() {
                     {/* Voter roster on the Context step so admins can
                         pre-populate the roster before publishing. Full
                         elections-style UX: Import trustees · Add from
-                        register · By name & email · Resend / Remove. */}
+                        register · By name & email · Resend / Remove.
+                        Wrapped in an error boundary so a backend blip
+                        can't take down the whole wizard. */}
                     {editing?.id ? (
-                      <ResolutionVoterRosterFull resolutionId={editing.id} status={editing.status} />
+                      <RosterErrorBoundary>
+                        <ResolutionVoterRosterFull resolutionId={editing.id} status={editing.status || 'DRAFT'} />
+                      </RosterErrorBoundary>
                     ) : (
                       <div className="rounded-2xl border border-white/10 bg-white/3 p-4 text-xs text-white/40">
                         <p className="text-white/70 text-xs uppercase tracking-widest font-bold mb-1">🗳️ Voter roster</p>
@@ -1842,6 +1846,33 @@ function ResolutionAuditLog({ resolutionId }: { resolutionId: string }) {
 }
 
 
+// Minimal class-component error boundary — logs the error so the
+// browser console shows what crashed, and renders a plain fallback
+// box instead of taking the whole wizard page down.
+import { Component as _Component, type ReactNode as _ReactNode } from 'react'
+
+class RosterErrorBoundary extends _Component<{ children: _ReactNode }, { err: Error | null }> {
+  constructor(props: { children: _ReactNode }) {
+    super(props)
+    this.state = { err: null }
+  }
+  static getDerivedStateFromError(err: Error) { return { err } }
+  componentDidCatch(err: Error) { console.error('[voter-roster]', err) }
+  render() {
+    if (this.state.err) {
+      return (
+        <div className="rounded-2xl border border-red-500/40 bg-red-500/10 p-4 text-xs text-red-200 space-y-1">
+          <p className="font-bold">🗳️ Voter roster failed to load</p>
+          <p className="text-red-200/70">{this.state.err.message || 'Unknown error'}</p>
+          <p className="text-red-200/50">Reload the page to try again. The rest of the wizard still works.</p>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+
 // ─── Full voter roster with external voters (elections-style UX) ──────────
 
 interface FullVoter {
@@ -2106,8 +2137,9 @@ function ResolutionVoterRosterFull({
                </p> : (
                 <ul className="divide-y divide-white/5">
                   {presults.map(r => {
+                    const em = (r.email || '').toLowerCase()
                     const already = voters.some(v =>
-                      (v.email || '').toLowerCase() === r.email.toLowerCase() ||
+                      (em !== '' && (v.email || '').toLowerCase() === em) ||
                       (r.kind === 'trustee' && v.trustee_id === r.id))
                     return (
                       <li key={`${r.kind}:${r.id}`} className="flex items-center gap-2 p-2 hover:bg-white/5">
