@@ -6302,6 +6302,50 @@ async def health() -> dict[str, Any]:
     }
 
 
+@app.get("/api/v1/healthz/deep", tags=["system"])
+async def deep_health() -> Any:
+    """READINESS probe — unlike /health (liveness) this actually touches
+    the database with a cheap SELECT 1 and reports whether the backend
+    can serve real traffic. Returns 503 with the exception message when
+    the DB is unreachable or slow, so the watchdog can tell the
+    difference between 'process is alive' and 'backend can serve users'.
+
+    Exists because of the 9–11 Dec incident: backend container reported
+    healthy (port 8000 responding), but a stale DNS cache meant every
+    DB-backed endpoint 500'd silently for 44 hours. The port-only
+    watchdog saw nothing wrong.
+    """
+    import time as _t
+
+    from fastapi.responses import JSONResponse
+    from sqlalchemy import text as _text
+
+    from shital.core.fabrics.database import SessionLocal
+    t0 = _t.monotonic()
+    try:
+        async with SessionLocal() as db:
+            row = (await db.execute(_text("SELECT 1 AS ok, NOW() AS db_now"))).mappings().one()
+        ms = int((_t.monotonic() - t0) * 1000)
+        return {
+            "status":      "healthy",
+            "db":          "ok" if row["ok"] == 1 else "unexpected",
+            "db_query_ms": ms,
+            "db_now":      row["db_now"].isoformat() if row.get("db_now") else "",
+            "schema_ready": bool(getattr(app.state, "schema_ready", True)),
+        }
+    except Exception as exc:  # noqa: BLE001 — everything is a watchdog signal
+        ms = int((_t.monotonic() - t0) * 1000)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status":      "unhealthy",
+                "db":          "unreachable",
+                "db_query_ms": ms,
+                "error":       f"{type(exc).__name__}: {str(exc)[:300]}",
+            },
+        )
+
+
 @app.post("/api/v1/admin/patch-schema", tags=["admin"])
 async def run_schema_patch() -> dict[str, Any]:
     """Run idempotent schema patcher on demand (safe to call multiple times)."""
